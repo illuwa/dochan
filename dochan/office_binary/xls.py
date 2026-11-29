@@ -1,5 +1,7 @@
 """Native XLS BIFF reader."""
 from functools import lru_cache
+from math import isfinite
+import os
 import re
 import struct
 from dataclasses import dataclass, field
@@ -339,8 +341,7 @@ def _read_boundsheet_visibility(data: bytes) -> int:
     return struct.unpack_from("<H", data, 4)[0] & 0x0003
 
 
-def _iter_records(data: bytes):
-    offset = 0
+def _iter_records(data: bytes, offset: int = 0):
     while offset + 4 <= len(data):
         record_type, size = struct.unpack_from("<HH", data, offset)
         payload_start = offset + 4
@@ -561,8 +562,12 @@ def parse_biff_workbook(data: bytes, workbook_stream: str = "Workbook",
                 section.elements.extend(defined_name_elements)
             for paragraph in _sheet_header_footer_elements(sheet, path=sheet_path):
                 section.elements.append(paragraph)
+            batch_cell_refs = (
+                sheet.offset > 0 and len(sheet_streams[sheet_index]) >= _RUST_PILOT_MIN_BYTES
+                and _load_xls_rust_pilot() is not None
+            )
             table = _sheet_to_table(sheet, path=sheet_path, errors=doc.errors, budget=workbook_budget,
-                                    text_budget=text_budget)
+                                    text_budget=text_budget, batch_cell_refs=batch_cell_refs)
             if table.rows:
                 section.elements.append(table)
         try:
@@ -861,6 +866,32 @@ def _rich_cell_runs(text, default_flags, fonts, errors):
     return result
 
 
+_RUST_PILOT_MIN_BYTES = 64 * 1024
+_RUST_PILOT_RECORDS = frozenset((0x0208, 0x0201, 0x0001, 0x00BE, 0x00FD, 0x0203, 0x0003, 0x027E, 0x00BD))
+
+
+def _load_xls_rust_pilot():
+    if os.environ.get("DOCHAN_XLS_RUST_PILOT") == "1":
+        from . import _xls_sheet_rust_pilot
+        return _xls_sheet_rust_pilot
+    return None
+
+
+def _large_sheet_number_formatter(number_formatter, date_1904):
+    @lru_cache(maxsize=MAX_NUMBER_FORMAT_CACHE)
+    def general_text(value):
+        return _display_number_with_format(value, "", date_1904, number_formatter)
+
+    def format_number(value, format_string, date_1904=False, formatter=None):
+        # Finite General values render independently of the date system and
+        # emit no diagnostics. Keep the original bits and XF for each cell.
+        if format_string in ("", "General", "GENERAL", "general") and isfinite(value):
+            return _NumericString(general_text(value), value, format_string)
+        return _format_number_with_format(value, format_string, date_1904, formatter)
+
+    return format_number
+
+
 def _parse_sheet_records(
     data: bytes,
     sheet: _SheetInfo,
@@ -930,6 +961,23 @@ def _parse_sheet_records(
     notes = []
     note_chars = 0
     drawing_chars = 0
+    format_number = _format_number_with_format
+    rust_reader = None
+    if sheet.offset > 0 and len(data) >= _RUST_PILOT_MIN_BYTES:
+        rust = _load_xls_rust_pilot()
+        if rust is not None:
+            format_number = _large_sheet_number_formatter(number_formatter, date_1904)
+            display_formats = [_format_for_xf(i, formats, xf_formats) for i in range(len(xf_formats))]
+            font_flags = [_font_flags_for_xf(i, xf_fonts, fonts or []) for i in range(len(xf_fonts or []))]
+            rust_reader = rust.SheetCellReader(
+                bytes(data),
+                (sheet.cells, sheet.cell_fonts, sheet.row_indices, shared_strings),
+                (display_formats, [flags if any(flags) else None for flags in font_flags],
+                 ["@" not in fmt and ";" not in fmt for fmt in display_formats],
+                 [not fmt or fmt.lower() == "general" for fmt in display_formats]),
+                (_NumericString, format_number, date_1904, number_formatter),
+                MAX_BIFF_DENSE_CELLS,
+            )
     records = iter(_iter_records(data))
     pending_record = None
     while True:
@@ -956,6 +1004,17 @@ def _parse_sheet_records(
                 if record_type == 0x000A:
                     chart_depth -= 1
                 continue
+        if rust_reader is not None and not chart_depth and record_type in _RUST_PILOT_RECORDS:
+            if len(sheet.cells) >= MAX_BIFF_DENSE_CELLS:
+                # Python can still update existing cells and emit the exact limit diagnostic.
+                rust_reader = None
+            else:
+                resume = rust_reader.apply(record_offset)
+                if resume > record_offset:
+                    pending_formula_cell = None
+                    pending_shared_formula_anchor = None
+                    records = _iter_records(data, resume)
+                    continue
         if record_type == 0x005D:  # Obj.ftCmo identifies the following TxO.
             pending_object = None
             header = object_header(record_data)
@@ -1139,7 +1198,7 @@ def _parse_sheet_records(
                 sheet,
                 row,
                 col,
-                _format_number_with_format(
+                format_number(
                     value,
                     _format_for_xf(xf_index, formats, xf_formats),
                     date_1904=date_1904,
@@ -1155,7 +1214,7 @@ def _parse_sheet_records(
                 sheet,
                 row,
                 col,
-                _format_number_with_format(
+                format_number(
                     float(value),
                     _format_for_xf(xf_index, formats, xf_formats),
                     date_1904=date_1904,
@@ -1172,7 +1231,7 @@ def _parse_sheet_records(
                 sheet,
                 row,
                 col,
-                _format_number_with_format(
+                format_number(
                     value,
                     _format_for_xf(xf_index, formats, xf_formats),
                     date_1904=date_1904,
@@ -1212,7 +1271,7 @@ def _parse_sheet_records(
                     sheet,
                     row,
                     col,
-                    _format_number_with_format(
+                    format_number(
                         value,
                         _format_for_xf(xf_index, formats, xf_formats),
                         date_1904=date_1904,
@@ -2257,6 +2316,8 @@ def _sheet_to_table(
     errors: Optional[List[str]] = None,
     budget: Optional[List[int]] = None,
     text_budget: Optional[list] = None,
+    *,
+    batch_cell_refs: bool = False,
 ) -> Table:
     if not sheet.cells and not sheet.merged_ranges and not sheet.hyperlinks and not sheet.comments:
         return Table()
@@ -2320,30 +2381,43 @@ def _sheet_to_table(
     if budget is not None:
         budget[0] -= grid_size
 
+    # A large BIFF grid uses the same column labels on every row.
+    column_labels = [_cell_ref(0, col)[:-1] for col in range(max_col + 1)] if batch_cell_refs else []
+    cell_text = sheet.cells.get
+    hyperlinks = sheet.hyperlinks.get if not batch_cell_refs or sheet.hyperlinks else None
+    comments = sheet.comments.get if not batch_cell_refs or sheet.comments else None
+    fonts = sheet.cell_fonts.get if not batch_cell_refs or sheet.cell_fonts else None
+    rich_cells = sheet.cell_rich.get if not batch_cell_refs or sheet.cell_rich else None
+    columns = range(max_col + 1)
     rows = []
     for row_idx in range(max_row + 1):
         row = []
-        for col_idx in range(max_col + 1):
-            text = sheet.cells.get((row_idx, col_idx), "")
-            hyperlink = sheet.hyperlinks.get((row_idx, col_idx), "")
+        row_label = str(row_idx + 1) if column_labels else ""
+        for col_idx in columns:
+            coord = (row_idx, col_idx)
+            original_text = cell_text(coord, "")
+            text = original_text
+            hyperlink = hyperlinks(coord, "") if hyperlinks is not None else ""
             if hyperlink:
                 text = f"{text} <{hyperlink}>" if text else hyperlink
-            comment = sheet.comments.get((row_idx, col_idx), "")
+            comment = comments(coord, "") if comments is not None else ""
             if comment:
                 text = f"{text} [comment: {comment}]" if text else f"[comment: {comment}]"
             limited = False
-            if text_budget is not None and len(text) > text_budget[0]:
-                text = text[:text_budget[0]]
-                limited = True
-                if not text_budget[2]:
-                    text_budget[2] = True
-                    if errors is not None:
-                        errors.append("WARN: XLS cell text limit exceeded "
-                                      f"({text_budget[1]} characters, repeated shared strings); "
-                                      "later cell text omitted")
             if text_budget is not None:
-                text_budget[0] -= len(text)
-            cell_ref = _cell_ref(row_idx, col_idx)
+                text_length = len(text)
+                if text_length > text_budget[0]:
+                    text = text[:text_budget[0]]
+                    text_length = len(text)
+                    limited = True
+                    if not text_budget[2]:
+                        text_budget[2] = True
+                        if errors is not None:
+                            errors.append("WARN: XLS cell text limit exceeded "
+                                          f"({text_budget[1]} characters, repeated shared strings); "
+                                          "later cell text omitted")
+                text_budget[0] -= text_length
+            cell_ref = column_labels[col_idx] + row_label if column_labels else _cell_ref(row_idx, col_idx)
             provenance = Provenance(
                 source_format="xls",
                 sheet=sheet.name,
@@ -2351,18 +2425,18 @@ def _sheet_to_table(
                 path=path,
             )
             run = TextRun(text=text, provenance=provenance)
-            font_flags = sheet.cell_fonts.get((row_idx, col_idx))
+            font_flags = fonts(coord) if fonts is not None else None
             if font_flags:
                 run.bold, run.italic, run.underline, run.strikeout = font_flags
             runs = [run]
-            rich = None if limited else sheet.cell_rich.get((row_idx, col_idx))
+            rich = rich_cells(coord) if rich_cells is not None and not limited else None
             if rich:
                 runs = []
                 for fragment, flags in rich:
                     rich_run = TextRun(text=fragment, provenance=provenance)
                     rich_run.bold, rich_run.italic, rich_run.underline, rich_run.strikeout = flags
                     runs.append(rich_run)
-                suffix = text[len(sheet.cells.get((row_idx, col_idx), "")):]
+                suffix = text[len(original_text):]
                 if suffix:
                     runs.append(TextRun(text=suffix, provenance=provenance))
             paragraph = Paragraph(

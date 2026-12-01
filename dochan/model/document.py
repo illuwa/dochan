@@ -50,6 +50,23 @@ class Section:
     provenance: Any = None
 
 
+# table·header_footer 모듈이 이 모듈의 Paragraph 를 가져가므로(순환 import) 모듈 상단에서
+# 불러올 수 없다. 첫 사용 때 한 번만 불러 두어, 표 셀마다 일어나는 재귀 호출에서 import 문을
+# 다시 실행하지 않게 한다.
+_CONTAINER_TYPES = None
+
+
+def _container_types():
+    """(Table, Image, HeaderFooter, Footnote) 를 지연 로드해 캐시한다."""
+    global _CONTAINER_TYPES
+    if _CONTAINER_TYPES is None:
+        from .header_footer import Footnote, HeaderFooter
+        from .image import Image
+        from .table import Table
+        _CONTAINER_TYPES = (Table, Image, HeaderFooter, Footnote)
+    return _CONTAINER_TYPES
+
+
 @dataclass
 class Document:
     """최상위 문서 모델"""
@@ -105,10 +122,7 @@ class Document:
         """
         if _depth > 32:
             return
-        from .table import Table
-        from .equation import Equation
-        from .image import Image
-        from .header_footer import HeaderFooter, Footnote
+        Table, Image, HeaderFooter, Footnote = _container_types()
 
         if seen is None:
             seen = set()

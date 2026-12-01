@@ -114,3 +114,14 @@ DOCHAN_XLS_RUST_PILOT=1 /usr/bin/python3 -m pytest tests/test_xls_rust_pilot.py 
 rust-anything record "$pilot_tmp/replay" --count 30 --inputs "$pilot_tmp/inputs.jsonl"
 rust-anything gate "$pilot_tmp/replay"
 ```
+
+## 정식 편입 후 재검증 · 2026-12-01
+
+파일럿을 가속 휠 빌드에 편입하면서(기본 켜짐, `DOCHAN_XLS_RUST_PILOT=0`·`DOCHAN_DISABLE_ACCEL=1` 로 끔) 같은 721개로 다시 쟀다.
+Apple M5 Pro, Python 3.9.6, Rust 1.99.0, 기준은 같은 코퍼스의 main 체크아웃, 3회 교대 중앙값이다. 이 재측정은 위 5회 측정과
+다른 시각·부하에서 한 것이라 수치가 다르다.
+
+- 변환 결과(Markdown·JSON·텍스트)와 순서가 포함된 진단은 721/721개에서 기준과 일치했다. Rust 경로가 레코드를 처리한 파일은 41개
+  (대형 17개), 연속 구간은 35,285개였다(위 35,336개와 다른 이유는 확인하지 않았다).
+- 전체 파싱 시간 중앙값: 721개 18.651 → 15.877초(**−14.87%**), 대형 27개 13.231 → 10.742초(**−18.81%**).
+  이번 측정에서는 721개 전체가 15%에 약간 못 미쳤다. 위의 17.89%·21.96%는 이번에 재현되지 않았다.

@@ -866,15 +866,23 @@ def _rich_cell_runs(text, default_flags, fonts, errors):
     return result
 
 
+# Optional native reader for large sheets (built with DOCHAN_BUILD_ACCEL=1, needs a Rust toolchain).
+# DOCHAN_DISABLE_ACCEL=1 or DOCHAN_XLS_RUST_PILOT=0 selects the pure-Python parser; a missing module
+# (sdist/pure wheel install) does the same. Output is identical on every path.
+_xls_sheet_rust_pilot = None
+if os.environ.get("DOCHAN_DISABLE_ACCEL") != "1" and os.environ.get("DOCHAN_XLS_RUST_PILOT") != "0":
+    try:
+        from . import _xls_sheet_rust_pilot
+    except ImportError:
+        pass
+XLS_SHEET_BACKEND = "rust" if _xls_sheet_rust_pilot is not None else "python"
 _RUST_PILOT_MIN_BYTES = 64 * 1024
 _RUST_PILOT_RECORDS = frozenset((0x0208, 0x0201, 0x0001, 0x00BE, 0x00FD, 0x0203, 0x0003, 0x027E, 0x00BD))
 
 
 def _load_xls_rust_pilot():
-    if os.environ.get("DOCHAN_XLS_RUST_PILOT") == "1":
-        from . import _xls_sheet_rust_pilot
-        return _xls_sheet_rust_pilot
-    return None
+    """Return the native sheet-cell reader, or None to use the Python parser."""
+    return _xls_sheet_rust_pilot
 
 
 def _large_sheet_number_formatter(number_formatter, date_1904):

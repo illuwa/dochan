@@ -10,6 +10,8 @@ import zipfile
 
 EXTENSIONS = ("_cscan", "_cinterp", "_clines", "_cobjects", "_ccmap", "_ctables", "_caes",
               "_cnotes", "_cheadings", "_cbody", "_clayout", "_cjson")
+# Rust (pyo3) extension; a wheel without it would silently fall back to the Python XLS parser.
+RUST_EXTENSIONS = {"_xls_sheet_rust_pilot": "office_binary"}
 TARGETS = {"manylinux_x86_64", "manylinux_aarch64", "macos_arm64", "macos_x86_64"}
 
 
@@ -20,6 +22,10 @@ def validate_accel_wheel(wheel):
         names = archive.namelist()
         for extension in EXTENSIONS:
             package = "output" if extension == "_cjson" else "utils" if extension == "_caes" else "pdf"
+            if not any(name.startswith(f"dochan/{package}/{extension}.")
+                       and name.endswith((".so", ".pyd")) for name in names):
+                raise ValueError(f"Missing {extension} in {wheel.name}")
+        for extension, package in RUST_EXTENSIONS.items():
             if not any(name.startswith(f"dochan/{package}/{extension}.")
                        and name.endswith((".so", ".pyd")) for name in names):
                 raise ValueError(f"Missing {extension} in {wheel.name}")
@@ -113,6 +119,7 @@ from dochan.pdf.headings import HEADING_BACKEND
 from dochan.pdf.reader import BODY_GROUPS_BACKEND
 from dochan.pdf.layout import LAYOUT_BACKEND
 from dochan.output.json_indent import JSON_BACKEND
+from dochan.office_binary.xls import XLS_SHEET_BACKEND
 location = pathlib.Path(dochan.__file__).resolve()
 assert location.is_relative_to(pathlib.Path(sys.prefix).resolve()), location
 backends = (c.CONTENT_SCANNER_BACKEND, c.CONTENT_INTERPRETER_BACKEND, c.LINE_ASSEMBLY_BACKEND, OBJECT_PARSER_BACKEND, CMAP_BACKEND, TABLE_BACKEND,
@@ -120,6 +127,8 @@ backends = (c.CONTENT_SCANNER_BACKEND, c.CONTENT_INTERPRETER_BACKEND, c.LINE_ASS
 expected = "python" if os.environ.get("DOCHAN_DISABLE_ACCEL") == "1" else "c"
 print("Installed:", location, "backends:", backends, flush=True)
 assert backends == (expected,) * 12, backends
+# The Rust XLS reader is a separate backend: "rust" when accelerated, "python" when disabled.
+assert XLS_SHEET_BACKEND == ("python" if expected == "python" else "rust"), XLS_SHEET_BACKEND
 '''
         for disabled in (False, True):
             env = os.environ.copy()

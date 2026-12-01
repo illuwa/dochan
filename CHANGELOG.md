@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### 성능 (2026-12-01 — 대형 XLS 시트 Rust 확장을 가속 휠에 정식 편입, 출력 불변)
+
+- 64 KiB 이상 BIFF 시트의 셀 레코드(ROW·BLANK·MULBLANK·LABELSST·NUMBER·RK·MULRK 연속 구간)를 읽는 Rust 확장
+  `dochan/office_binary/_xls_sheet_rust_pilot`(pyo3, abi3-py39)이 `DOCHAN_BUILD_ACCEL=1` 가속 휠(manylinux·macOS 4종)에 들어간다.
+  이전에는 `DOCHAN_XLS_RUST_PILOT=1` 과 수동 빌드가 필요한 파일럿이었다. 이제 확장이 있으면 기본으로 쓰이고,
+  `DOCHAN_DISABLE_ACCEL=1` 또는 `DOCHAN_XLS_RUST_PILOT=0` 이면 파이썬 파서로 돌아간다. 확장이 없는 설치(순수 휠·sdist)도 같다.
+  수식·복합 개체·서식 문자열·예산 경계는 기존 파이썬 파서가 처리하며 변환 결과와 진단은 바뀌지 않는다
+  (공개 XLS 721개 해시 일치, [기록](docs/benchmarks/2026-11-29-xls-rust-pilot.md)).
+- 빌드: `setup.py` 가 `cargo build --locked --release` 로 확장을 만들어 `dochan/office_binary/` 에 놓는다(cargo 가 없으면 건너뛰고
+  파이썬 경로를 쓴다). 릴리스 휠 검사(`scripts/verify_accel_wheel.py`)는 확장 포함과 백엔드(`XLS_SHEET_BACKEND` rust/python)를 단언한다.
+  CI 는 고정한 Rust 1.99.0 으로 휠 4종을 만들고 `rust` 작업에서 `cargo test`·`clippy -D warnings` 를 돌린다.
+  링크되는 Rust 크레이트(pyo3 등)의 고지는 `NOTICE`·`docs/THIRD_PARTY.md` 에 있다.
+
 ## [1.21.0] - 2026-11-05
 
 ### 추가

@@ -42,7 +42,7 @@ def test_release_workflow_uses_immutable_actions_and_both_publish_gates():
 
     assert action_references
     assert all(re.fullmatch(r"[0-9a-f]{40}", ref) for ref in action_references)
-    assert "needs: [test, security]" in workflow
+    assert "needs: [test, security, rust]" in workflow
     assert "uv export" in workflow and "--locked" in workflow
     assert (ROOT / "uv.lock").is_file()
 
@@ -109,7 +109,7 @@ def test_platform_wheels_gate_publication_and_cover_supported_targets():
     workflow = _read(".github/workflows/pypi-release.yml")
     wheels = workflow.split("\n  wheels:\n", 1)[1].split("\n  publish:\n", 1)[0]
     publish = workflow.split("\n  publish:\n", 1)[1]
-    assert "needs: [test, security, wheels]" in publish
+    assert "needs: [test, security, rust, wheels]" in publish
     assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in publish
     assert set(re.findall(r"- target: (\w+)", wheels)) == {
         "manylinux_x86_64", "manylinux_aarch64", "macos_arm64",
@@ -128,12 +128,12 @@ def test_platform_wheels_gate_publication_and_cover_supported_targets():
 def test_platform_wheel_jobs_run_on_pull_requests_with_isolated_builds():
     workflow = _read(".github/workflows/pypi-release.yml")
     assert "  pull_request:" in workflow.split("jobs:", 1)[0]
-    for name in ("test", "security", "wheels"):
+    for name in ("test", "security", "rust", "wheels"):
         job = workflow.split(f"\n  {name}:\n", 1)[1]
         job = re.split(r"\n  \w+:\n", job, maxsplit=1)[0]
         assert not re.search(r"^    if:", job, re.MULTILINE)
     wheels = workflow.split("\n  wheels:\n", 1)[1].split("\n  publish:\n", 1)[0]
-    assert "needs: [test, security]" in wheels
+    assert "needs: [test, security, rust]" in wheels
     assert wheels.count("python -m build --wheel") == 2
     assert "--no-isolation" not in wheels
     assert "--skip-dependency-check" not in wheels
@@ -178,3 +178,14 @@ def test_c_sources_avoid_size_t_hash_formats():
         for match in pattern.finditer(text):
             offenders.append(f"{path.relative_to(root.parent)}:{text.count(chr(10), 0, match.start()) + 1}")
     assert offenders == [], offenders
+
+
+def test_rust_toolchain_and_rustup_are_pinned_with_checksums():
+    workflow = _read(".github/workflows/pypi-release.yml")
+    assert re.search(r'RUST_TOOLCHAIN: "\d+\.\d+\.\d+"', workflow)
+    assert re.search(r'RUSTUP_VERSION: "\d+\.\d+\.\d+"', workflow)
+    hashes = re.findall(r"rustup_sha256: ([0-9a-f]+)", workflow)
+    assert len(hashes) == 2 and all(len(value) == 64 for value in hashes)
+    assert "sha256sum --check --strict" in workflow
+    # Release wheels must carry the Rust extension; a missing cargo is only tolerated locally.
+    assert "_xls_sheet_rust_pilot" in _read("scripts/verify_accel_wheel.py")

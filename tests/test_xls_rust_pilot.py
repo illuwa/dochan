@@ -1,5 +1,7 @@
 import importlib
 import os
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -15,9 +17,12 @@ from test_xls_reader import (
 
 @pytest.fixture
 def native():
-    if os.environ.get("DOCHAN_XLS_RUST_PILOT") != "1":
-        pytest.skip("optional Rust XLS pilot is disabled")
-    return importlib.import_module("dochan.office_binary._xls_sheet_rust_pilot")
+    # Imported directly so the native decoder is exercised even when DOCHAN_DISABLE_ACCEL=1
+    # selects the Python parser; the module only exists in DOCHAN_BUILD_ACCEL=1 builds.
+    try:
+        return importlib.import_module("dochan.office_binary._xls_sheet_rust_pilot")
+    except ImportError:
+        pytest.skip("Rust XLS extension is not built")
 
 
 def test_decode_cell_records_matches_reference(native):
@@ -40,7 +45,6 @@ def test_large_sheet_uses_native_path_and_preserves_document(native, monkeypatch
     globals_start = _bof() + _sst(["record"])
     offset = len(globals_start) + len(_boundsheet(0, "Pilot")) + len(_record(0x000A))
     data = globals_start + _boundsheet(offset, "Pilot") + _record(0x000A) + sheet
-    original = xls._load_xls_rust_pilot
     monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
     expected = xls.parse_biff_workbook(data)
 
@@ -58,7 +62,6 @@ def test_large_sheet_uses_native_path_and_preserves_document(native, monkeypatch
             return SimpleNamespace(apply=read)
 
     observed = Observed()
-    assert original() is native
     monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: observed)
     actual = xls.parse_biff_workbook(data)
     assert observed.consumed > 64 * 1024
@@ -190,3 +193,36 @@ def test_large_sheet_reuses_general_display_without_sharing_numeric_cells(native
     assert actual.cells[(0, 0)].number.hex() == value.hex()
     assert converted.count(value) == 1
     assert len(converted) == 2
+
+
+def _backend_in_subprocess(**environment):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = (f"import sys; sys.path.insert(0, {root!r}); "
+            "from dochan.office_binary import xls; print(xls.XLS_SHEET_BACKEND)")
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("DOCHAN_DISABLE_ACCEL", "DOCHAN_XLS_RUST_PILOT", "PYTHONPATH")}
+    env.update(environment)
+    # nosemgrep: dangerous-subprocess-use-audit
+    return subprocess.run([sys.executable, "-I", "-c", code], env=env, cwd=root, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_backend_is_native_by_default_and_every_switch_returns_to_python():
+    try:
+        importlib.import_module("dochan.office_binary._xls_sheet_rust_pilot")
+        built = True
+    except ImportError:
+        built = False
+    assert _backend_in_subprocess() == ("rust" if built else "python")
+    assert _backend_in_subprocess(DOCHAN_DISABLE_ACCEL="1") == "python"
+    assert _backend_in_subprocess(DOCHAN_XLS_RUST_PILOT="0") == "python"
+
+
+def test_missing_extension_keeps_the_python_parser(monkeypatch):
+    monkeypatch.setattr(xls, "_xls_sheet_rust_pilot", None)
+    assert xls._load_xls_rust_pilot() is None
+    data = _row_record(0) + _number(0, 0, 2.5) + _record(0x000A)
+    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    sheet = xls._SheetInfo(name="Pilot", offset=1)
+    xls._parse_sheet_records(data, sheet, [], {}, [], [], [], [])
+    assert str(sheet.cells[(0, 0)]) == "2.5"

@@ -218,11 +218,19 @@ target-lexicon) run only during the build and are not linked into the extension.
 pyo3 0.30.1 and pyo3-ffi 0.30.1 (https://github.com/PyO3/pyo3)
 Copyright (c) 2023-present PyO3 Project and Contributors.  https://github.com/PyO3
 
+Rust standard library (core, alloc, std) 1.99.0 and the crates it vendors (https://github.com/rust-lang/rust)
+Dual-licensed MIT OR Apache-2.0; Copyright (c) The Rust Project Developers. The extension is a cdylib, so
+the standard library is statically linked into it. The per-component copyright notices of its vendored
+crates are listed in https://github.com/rust-lang/rust/blob/1.99.0/COPYRIGHT . That file also records the
+Unicode-3.0 terms of the Unicode data in core (Copyright 1991-2024 Unicode, Inc.), the crossbeam-derived channel
+code and the backtrace support code (Copyright 2014 Alex Crichton), each of which is permissive.
+
 libc 0.2.191 (https://github.com/rust-lang/libc)
 Copyright (c) The Rust Project Developers
 
 once_cell 1.21.4 (https://github.com/matklad/once_cell)
-portable-atomic 1.15.0 (https://github.com/taiki-e/portable-atomic)
+portable-atomic 1.15.0 (https://github.com/taiki-e/portable-atomic; only compiled for targets without
+64-bit atomics, listed here because it is in the dependency tree)
 The upstream LICENSE-MIT files of these two crates carry no copyright line.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

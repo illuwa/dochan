@@ -63,6 +63,7 @@ Microsoft 원문 공지 전체는 로컬 Ftab HTML에 포함되어 있지 않아
 | --- | --- | --- | --- |
 | pyo3 0.30.1 | MIT OR Apache-2.0 | CPython 확장 모듈 틀(abi3-py39). 링크됨 | `229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4` |
 | pyo3-ffi 0.30.1 | MIT OR Apache-2.0 | CPython C API 선언. 링크됨 | `5e7ff73c555c286d212d4ce7e5fbda845a973c4f61bd5f160f5f2c3c2a04d1c4` |
+| Rust 표준 라이브러리 1.99.0 (core·alloc·std) | MIT OR Apache-2.0 | cdylib 에 정적으로 링크됨. 벤더 크레이트의 저작권 목록은 Rust 저장소 `COPYRIGHT` 에 있고 `NOTICE` 가 가리킨다 | 툴체인 배포본 |
 | libc 0.2.191 | MIT OR Apache-2.0 | C 라이브러리 선언. 링크됨 | `65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a` |
 | once_cell 1.21.4 | MIT OR Apache-2.0 | 지연 초기화. 링크됨 | `9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50` |
 | portable-atomic 1.15.0 | Apache-2.0 OR MIT | 원자 연산 보조(대상에 따라 코드가 쓰이지 않을 수 있음) | Cargo.lock 참조 |

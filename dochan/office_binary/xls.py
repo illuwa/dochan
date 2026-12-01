@@ -885,6 +885,39 @@ def _load_xls_rust_pilot():
     return _xls_sheet_rust_pilot
 
 
+# A cell's ixfe is a u16, so tables longer than this can never be indexed. The cap bounds the
+# per-sheet setup when a hostile stream carries millions of XF records.
+_RUST_XF_TABLE_LIMIT = 0x10000
+_rust_xf_cache = None
+
+
+def _rust_xf_tables(formats, xf_formats, xf_fonts, fonts):
+    """Per-workbook display-format and font tables for the native reader, built once."""
+    global _rust_xf_cache
+    key = (id(formats), id(xf_formats), id(xf_fonts), id(fonts),
+           len(xf_formats), len(xf_fonts or ()), len(fonts or ()))
+    cached = _rust_xf_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    count = min(len(xf_formats), _RUST_XF_TABLE_LIMIT)
+    display_formats = [_format_for_xf(i, formats, xf_formats) for i in range(count)]
+    font_count = min(len(xf_fonts or ()), _RUST_XF_TABLE_LIMIT)
+    font_flags = [_font_flags_for_xf(i, xf_fonts, fonts or []) for i in range(font_count)]
+    tables = (display_formats, [flags if any(flags) else None for flags in font_flags],
+              ["@" not in fmt and ";" not in fmt for fmt in display_formats],
+              [not fmt or fmt.lower() == "general" for fmt in display_formats])
+    # The cache keeps references to the keyed objects so their ids cannot be reused meanwhile.
+    _rust_xf_cache = (key, tables, (formats, xf_formats, xf_fonts, fonts))
+    return tables
+
+
+def _native_failure(error):
+    """A native panic is a BaseException; report it like any other parse failure."""
+    if type(error).__name__ == "PanicException":
+        return RuntimeError("XLS native reader failed")
+    return error
+
+
 def _large_sheet_number_formatter(number_formatter, date_1904):
     @lru_cache(maxsize=MAX_NUMBER_FORMAT_CACHE)
     def general_text(value):
@@ -975,17 +1008,17 @@ def _parse_sheet_records(
         rust = _load_xls_rust_pilot()
         if rust is not None:
             format_number = _large_sheet_number_formatter(number_formatter, date_1904)
-            display_formats = [_format_for_xf(i, formats, xf_formats) for i in range(len(xf_formats))]
-            font_flags = [_font_flags_for_xf(i, xf_fonts, fonts or []) for i in range(len(xf_fonts or []))]
-            rust_reader = rust.SheetCellReader(
-                bytes(data),
-                (sheet.cells, sheet.cell_fonts, sheet.row_indices, shared_strings),
-                (display_formats, [flags if any(flags) else None for flags in font_flags],
-                 ["@" not in fmt and ";" not in fmt for fmt in display_formats],
-                 [not fmt or fmt.lower() == "general" for fmt in display_formats]),
-                (_NumericString, format_number, date_1904, number_formatter),
-                MAX_BIFF_DENSE_CELLS,
-            )
+            tables = _rust_xf_tables(formats, xf_formats, xf_fonts, fonts)
+            try:
+                rust_reader = rust.SheetCellReader(
+                    bytes(data),
+                    (sheet.cells, sheet.cell_fonts, sheet.row_indices, shared_strings),
+                    tables,
+                    (_NumericString, format_number, date_1904, number_formatter),
+                    MAX_BIFF_DENSE_CELLS,
+                )
+            except BaseException as error:
+                raise _native_failure(error)
     records = iter(_iter_records(data))
     pending_record = None
     while True:
@@ -1017,7 +1050,10 @@ def _parse_sheet_records(
                 # Python can still update existing cells and emit the exact limit diagnostic.
                 rust_reader = None
             else:
-                resume = rust_reader.apply(record_offset)
+                try:
+                    resume = rust_reader.apply(record_offset)
+                except BaseException as error:
+                    raise _native_failure(error)
                 if resume > record_offset:
                     pending_formula_cell = None
                     pending_shared_formula_anchor = None

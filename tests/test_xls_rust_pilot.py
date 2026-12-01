@@ -226,3 +226,37 @@ def test_missing_extension_keeps_the_python_parser(monkeypatch):
     sheet = xls._SheetInfo(name="Pilot", offset=1)
     xls._parse_sheet_records(data, sheet, [], {}, [], [], [], [])
     assert str(sheet.cells[(0, 0)]) == "2.5"
+
+
+def test_native_tables_are_built_once_per_workbook_and_capped():
+    formats, fonts = {5: "0.00"}, []
+    xf_formats, xf_fonts = [5] * 70000, [0] * 70000
+    first = xls._rust_xf_tables(formats, xf_formats, xf_fonts, fonts)
+    assert xls._rust_xf_tables(formats, xf_formats, xf_fonts, fonts) is first
+    assert len(first[0]) == len(first[1]) == 0x10000
+    assert first[0][0] == "0.00"
+    other = xls._rust_xf_tables({}, [0], [0], [])
+    assert other is not first and len(other[0]) == 1
+
+
+def test_native_panic_becomes_an_ordinary_parse_error(monkeypatch):
+    class PanicException(BaseException):
+        pass
+
+    class Broken:
+        @staticmethod
+        def SheetCellReader(*args):
+            raise PanicException("boom")
+
+    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: Broken)
+    sheet = xls._SheetInfo(name="Pilot", offset=1)
+    with pytest.raises(RuntimeError):
+        xls._parse_sheet_records(_row_record(0) + _number(0, 0, 1.0), sheet, [], {}, [], [], [], [])
+    with pytest.raises(KeyboardInterrupt):
+        class Interrupted:
+            @staticmethod
+            def SheetCellReader(*args):
+                raise KeyboardInterrupt()
+        monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: Interrupted)
+        xls._parse_sheet_records(_row_record(0) + _number(0, 0, 1.0), sheet, [], {}, [], [], [], [])

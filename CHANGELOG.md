@@ -14,6 +14,8 @@
   파이썬 경로를 쓴다). 릴리스 휠 검사(`scripts/verify_accel_wheel.py`)는 확장 포함과 백엔드(`XLS_SHEET_BACKEND` rust/python)를 단언한다.
   CI 는 고정한 Rust 1.99.0 으로 휠 4종을 만들고 `rust` 작업에서 `cargo test`·`clippy -D warnings` 를 돌린다.
   링크되는 Rust 크레이트(pyo3 등)의 고지는 `NOTICE`·`docs/THIRD_PARTY.md` 에 있다.
+- 감수 반영: 대형 시트마다 XF 표를 다시 만들어 XF 가 많은 입력에서 Rust 경로가 파이썬보다 12배 느리던 비용을 워크북당 한 번·상한 0x10000 으로 고쳤고,
+  확장의 panic 을 일반 오류로 바꿔 처리한다.
 
 ## [1.21.0] - 2026-11-05
 

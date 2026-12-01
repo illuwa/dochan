@@ -188,4 +188,4 @@ def test_rust_toolchain_and_rustup_are_pinned_with_checksums():
     assert len(hashes) == 2 and all(len(value) == 64 for value in hashes)
     assert "sha256sum --check --strict" in workflow
     # Release wheels must carry the Rust extension; a missing cargo is only tolerated locally.
-    assert "_xls_sheet_rust_pilot" in _read("scripts/verify_accel_wheel.py")
+    assert "_xls_sheet_rust" in _read("scripts/verify_accel_wheel.py")

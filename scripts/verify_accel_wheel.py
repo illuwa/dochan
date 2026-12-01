@@ -11,7 +11,7 @@ import zipfile
 EXTENSIONS = ("_cscan", "_cinterp", "_clines", "_cobjects", "_ccmap", "_ctables", "_caes",
               "_cnotes", "_cheadings", "_cbody", "_clayout", "_cjson")
 # Rust (pyo3) extension; a wheel without it would silently fall back to the Python XLS parser.
-RUST_EXTENSIONS = {"_xls_sheet_rust_pilot": "office_binary"}
+RUST_EXTENSIONS = {"_xls_sheet_rust": "office_binary"}
 TARGETS = {"manylinux_x86_64", "manylinux_aarch64", "macos_arm64", "macos_x86_64"}
 
 

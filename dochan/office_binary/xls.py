@@ -867,22 +867,22 @@ def _rich_cell_runs(text, default_flags, fonts, errors):
 
 
 # Optional native reader for large sheets (built with DOCHAN_BUILD_ACCEL=1, needs a Rust toolchain).
-# DOCHAN_DISABLE_ACCEL=1 or DOCHAN_XLS_RUST_PILOT=0 selects the pure-Python parser; a missing module
+# DOCHAN_DISABLE_ACCEL=1 or DOCHAN_XLS_RUST=0 selects the pure-Python parser; a missing module
 # (sdist/pure wheel install) does the same. Output is identical on every path.
-_xls_sheet_rust_pilot = None
-if os.environ.get("DOCHAN_DISABLE_ACCEL") != "1" and os.environ.get("DOCHAN_XLS_RUST_PILOT") != "0":
+_xls_sheet_rust = None
+if os.environ.get("DOCHAN_DISABLE_ACCEL") != "1" and os.environ.get("DOCHAN_XLS_RUST") != "0":
     try:
-        from . import _xls_sheet_rust_pilot
+        from . import _xls_sheet_rust
     except ImportError:
         pass
-XLS_SHEET_BACKEND = "rust" if _xls_sheet_rust_pilot is not None else "python"
+XLS_SHEET_BACKEND = "rust" if _xls_sheet_rust is not None else "python"
 _RUST_PILOT_MIN_BYTES = 64 * 1024
 _RUST_PILOT_RECORDS = frozenset((0x0208, 0x0201, 0x0001, 0x00BE, 0x00FD, 0x0203, 0x0003, 0x027E, 0x00BD))
 
 
 def _load_xls_rust_pilot():
     """Return the native sheet-cell reader, or None to use the Python parser."""
-    return _xls_sheet_rust_pilot
+    return _xls_sheet_rust
 
 
 # A cell's ixfe is a u16, so tables longer than this can never be indexed. The cap bounds the

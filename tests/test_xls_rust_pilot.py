@@ -20,7 +20,7 @@ def native():
     # Imported directly so the native decoder is exercised even when DOCHAN_DISABLE_ACCEL=1
     # selects the Python parser; the module only exists in DOCHAN_BUILD_ACCEL=1 builds.
     try:
-        return importlib.import_module("dochan.office_binary._xls_sheet_rust_pilot")
+        return importlib.import_module("dochan.office_binary._xls_sheet_rust")
     except ImportError:
         pytest.skip("Rust XLS extension is not built")
 
@@ -200,7 +200,7 @@ def _backend_in_subprocess(**environment):
     code = (f"import sys; sys.path.insert(0, {root!r}); "
             "from dochan.office_binary import xls; print(xls.XLS_SHEET_BACKEND)")
     env = {key: value for key, value in os.environ.items()
-           if key not in ("DOCHAN_DISABLE_ACCEL", "DOCHAN_XLS_RUST_PILOT", "PYTHONPATH")}
+           if key not in ("DOCHAN_DISABLE_ACCEL", "DOCHAN_XLS_RUST", "PYTHONPATH")}
     env.update(environment)
     # nosemgrep: dangerous-subprocess-use-audit
     return subprocess.run([sys.executable, "-I", "-c", code], env=env, cwd=root, check=True,
@@ -209,17 +209,17 @@ def _backend_in_subprocess(**environment):
 
 def test_backend_is_native_by_default_and_every_switch_returns_to_python():
     try:
-        importlib.import_module("dochan.office_binary._xls_sheet_rust_pilot")
+        importlib.import_module("dochan.office_binary._xls_sheet_rust")
         built = True
     except ImportError:
         built = False
     assert _backend_in_subprocess() == ("rust" if built else "python")
     assert _backend_in_subprocess(DOCHAN_DISABLE_ACCEL="1") == "python"
-    assert _backend_in_subprocess(DOCHAN_XLS_RUST_PILOT="0") == "python"
+    assert _backend_in_subprocess(DOCHAN_XLS_RUST="0") == "python"
 
 
 def test_missing_extension_keeps_the_python_parser(monkeypatch):
-    monkeypatch.setattr(xls, "_xls_sheet_rust_pilot", None)
+    monkeypatch.setattr(xls, "_xls_sheet_rust", None)
     assert xls._load_xls_rust_pilot() is None
     data = _row_record(0) + _number(0, 0, 2.5) + _record(0x000A)
     monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)

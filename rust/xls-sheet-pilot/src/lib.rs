@@ -175,7 +175,7 @@ fn decode_cell_records<'py>(py: Python<'py>, data: &Bound<'_, PyBytes>) -> Bound
 }
 
 #[pymodule]
-fn _xls_sheet_rust_pilot(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _xls_sheet_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<SheetCellReader>()?;
     module.add_function(wrap_pyfunction!(decode_cell_records, module)?)?;
     Ok(())

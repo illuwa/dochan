@@ -208,7 +208,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-Rust crates statically linked into the accelerated wheels (dochan/office_binary/_xls_sheet_rust_pilot)
+Rust crates statically linked into the accelerated wheels (dochan/office_binary/_xls_sheet_rust)
 The extension is built from rust/xls-sheet-pilot with "cargo build --locked"; the exact versions and
 registry checksums are in rust/xls-sheet-pilot/Cargo.lock. Every crate below is dual-licensed
 "MIT OR Apache-2.0"; dochan redistributes them under the MIT terms. The proc-macro and build-time crates

@@ -54,7 +54,7 @@ Microsoft 원문 공지 전체는 로컬 Ftab HTML에 포함되어 있지 않아
 ## 가속 휠에 정적으로 들어가는 Rust 크레이트 (2026-12-01)
 
 `DOCHAN_BUILD_ACCEL=1` 로 빌드한 가속 휠(manylinux·macOS 4종)에는 C 모듈 12개 외에 Rust 확장
-`dochan/office_binary/_xls_sheet_rust_pilot`(대형 XLS 시트의 셀 레코드 읽기)이 들어간다. 소스는
+`dochan/office_binary/_xls_sheet_rust`(대형 XLS 시트의 셀 레코드 읽기)이 들어간다. 소스는
 `rust/xls-sheet-pilot/`(dochan 자체 코드, MIT)이며 아래 crates.io 크레이트를 `cargo build --locked` 로
 정적으로 링크한다. 순수 파이썬 휠·sdist 의 파이썬 런타임 의존성은 그대로 없다. 확장이 없거나
 `DOCHAN_DISABLE_ACCEL=1` 이면 같은 출력을 내는 파이썬 파서가 쓰인다.

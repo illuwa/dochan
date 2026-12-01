@@ -16,7 +16,7 @@ OUTPUT_KEYS = ("markdown_sha256", "json_sha256", "text_sha256", "errors_sha256",
 
 
 def run_worker(work, phase, mode, roots, output, baseline_root):
-    env = dict(os.environ, DOCHAN_XLS_RUST_PILOT=mode, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, DOCHAN_XLS_RUST=mode, PYTHONDONTWRITEBYTECODE="1")
     source = ["--source", str(baseline_root)] if mode == "0" and baseline_root else []
     subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
         [sys.executable, "-m", "scripts.benchmark_xls_rust_pilot",
@@ -60,12 +60,12 @@ def measure(roots, phase):
     files = {}
     native_calls = 0
     coverage = {}
-    if os.environ["DOCHAN_XLS_RUST_PILOT"] == "1":
-        from dochan.office_binary import _xls_sheet_rust_pilot
+    if os.environ["DOCHAN_XLS_RUST"] == "1":
+        from dochan.office_binary import _xls_sheet_rust
 
         class ObservedReader:
             def __init__(self, *args):
-                self.reader = _xls_sheet_rust_pilot.SheetCellReader(*args)
+                self.reader = _xls_sheet_rust.SheetCellReader(*args)
 
             def apply(self, offset):
                 nonlocal native_calls
@@ -85,7 +85,7 @@ def measure(roots, phase):
         files[name] = {key: record[key] for key in OUTPUT_KEYS if key in record}
         if native_calls > start_calls:
             coverage[name] = native_calls - start_calls
-    if os.environ["DOCHAN_XLS_RUST_PILOT"] == "1" and not coverage:
+    if os.environ["DOCHAN_XLS_RUST"] == "1" and not coverage:
         raise RuntimeError("The Rust path never consumed a worksheet record")
     return {
         "files": files,

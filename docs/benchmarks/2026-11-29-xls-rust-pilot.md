@@ -10,7 +10,7 @@ NUMBER, RK, MULRK의 연속 구간을 Rust에서 처리한다. 길이와 열 범
 복합 개체, 문자열 서식이 적용되는 레코드, 예산 경계와 복구 구간은 현재
 오프셋부터 기존 파서가 처리한다. 일반 서식의 절댓값 10¹⁵ 미만인 정수는
 정확한 십진 문자열을 만들고, 차트가 사용하는 원래 부동소수점 값도 보존한다.
-Rust 확장이 빌드된 상태에서 `DOCHAN_XLS_RUST_PILOT=1`로 활성화한다.
+Rust 확장이 빌드된 상태에서 `DOCHAN_XLS_RUST=1`로 활성화한다.
 
 구현 근거는 독한의 기존 BIFF 처리와 [Microsoft MS-XLS](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls),
 특히 [RkNumber](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-xls/04fa5340-122f-49db-93ea-00cc75501efc)이다.
@@ -93,9 +93,9 @@ pilot_tmp="$(mktemp -d)"
 baseline=/absolute/path/to/dochan-baseline
 CARGO_TARGET_DIR="$pilot_tmp/target" PYO3_PYTHON=/usr/bin/python3 \
   cargo build --locked --release --manifest-path rust/xls-sheet-pilot/Cargo.toml
-cp "$pilot_tmp/target/release/lib_xls_sheet_rust_pilot.dylib" \
-  dochan/office_binary/_xls_sheet_rust_pilot.so
-DOCHAN_XLS_RUST_PILOT=1 /usr/bin/python3 -m pytest tests/test_xls_rust_pilot.py -q
+cp "$pilot_tmp/target/release/lib_xls_sheet_rust.dylib" \
+  dochan/office_binary/_xls_sheet_rust.so
+DOCHAN_XLS_RUST=1 /usr/bin/python3 -m pytest tests/test_xls_rust_pilot.py -q
 /usr/bin/python3 -m scripts.benchmark_xls_rust_pilot --rounds 5 \
   --baseline-root "$baseline" --output "$pilot_tmp/corpus.json" \
   "$baseline/corpus/poi-src/test-data/spreadsheet" \
@@ -117,7 +117,7 @@ rust-anything gate "$pilot_tmp/replay"
 
 ## 정식 편입 후 재검증 · 2026-12-01
 
-파일럿을 가속 휠 빌드에 편입하면서(기본 켜짐, `DOCHAN_XLS_RUST_PILOT=0`·`DOCHAN_DISABLE_ACCEL=1` 로 끔) 같은 721개로 다시 쟀다.
+파일럿을 가속 휠 빌드에 편입하면서(기본 켜짐, `DOCHAN_XLS_RUST=0`·`DOCHAN_DISABLE_ACCEL=1` 로 끔) 같은 721개로 다시 쟀다.
 Apple M5 Pro, Python 3.9.6, Rust 1.99.0, 기준은 같은 코퍼스의 main 체크아웃이며 교대 5회의 중앙값이다. 측정 시작 때 부하는 2~3이었다.
 
 - 변환 결과(Markdown·JSON·텍스트)와 순서가 포함된 진단은 721/721개에서 기준과 일치했다. Rust 경로가 레코드를 처리한 파일은 41개

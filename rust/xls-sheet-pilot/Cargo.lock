@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "_xls_sheet_rust_pilot"
+name = "_xls_sheet_rust"
 version = "0.1.0"
 dependencies = [
  "pyo3",

@@ -51,6 +51,29 @@ Microsoft 원문 공지 전체는 로컬 Ftab HTML에 포함되어 있지 않아
 작업에서 재확인하지 못했다. 위 분류는 기존 `NOTICE`와 생성기의 출처 기록을
 유지한 것이며 모든 특허·상표 사용 권한을 확인했다는 뜻은 아니다.
 
+## 가속 휠에 정적으로 들어가는 Rust 크레이트 (2026-12-01)
+
+`DOCHAN_BUILD_ACCEL=1` 로 빌드한 가속 휠(manylinux·macOS 4종)에는 C 모듈 12개 외에 Rust 확장
+`dochan/office_binary/_xls_sheet_rust`(대형 XLS 시트의 셀 레코드 읽기)이 들어간다. 소스는
+`rust/xls-sheet-pilot/`(dochan 자체 코드, MIT)이며 아래 crates.io 크레이트를 `cargo build --locked` 로
+정적으로 링크한다. 순수 파이썬 휠·sdist 의 파이썬 런타임 의존성은 그대로 없다. 확장이 없거나
+`DOCHAN_DISABLE_ACCEL=1` 이면 같은 출력을 내는 파이썬 파서가 쓰인다.
+
+| 크레이트 | 라이선스 선언 | 역할 | 체크섬(Cargo.lock) |
+| --- | --- | --- | --- |
+| pyo3 0.30.1 | MIT OR Apache-2.0 | CPython 확장 모듈 틀(abi3-py39). 링크됨 | `229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4` |
+| pyo3-ffi 0.30.1 | MIT OR Apache-2.0 | CPython C API 선언. 링크됨 | `5e7ff73c555c286d212d4ce7e5fbda845a973c4f61bd5f160f5f2c3c2a04d1c4` |
+| Rust 표준 라이브러리 1.99.0 (core·alloc·std) | MIT OR Apache-2.0 | cdylib 에 정적으로 링크됨. 벤더 크레이트의 저작권 목록은 Rust 저장소 `COPYRIGHT` 에 있고 `NOTICE` 가 가리킨다 | 툴체인 배포본 |
+| libc 0.2.191 | MIT OR Apache-2.0 | C 라이브러리 선언. 링크됨 | `65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a` |
+| once_cell 1.21.4 | MIT OR Apache-2.0 | 지연 초기화. 링크됨 | `9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50` |
+| portable-atomic 1.15.0 | Apache-2.0 OR MIT | 원자 연산 보조(대상에 따라 코드가 쓰이지 않을 수 있음) | Cargo.lock 참조 |
+| pyo3-macros, pyo3-macros-backend 0.30.1, proc-macro2, quote, syn, unicode-ident, heck, target-lexicon, pyo3-build-config | MIT OR Apache-2.0 계열 (unicode-ident 는 Unicode-3.0 포함, target-lexicon 은 Apache-2.0 WITH LLVM-exception) | 빌드 중에만 실행되는 매크로·빌드 도구. 확장에 링크되지 않음 | Cargo.lock 참조 |
+
+고지는 `NOTICE` 에 MIT 조건으로 보존한다. 이 크레이트들의 코드는 열람·복사하지 않았고 라이브러리로만 쓴다.
+**라이선스 원칙과의 관계:** 사용자 지시(2026-10-06)는 C 가속 모듈을 기존 오픈소스 없이 처음부터 쓰는 것이었다.
+Rust 확장은 pyo3 를 링크하므로 이 원칙의 예외다. 파이썬 런타임 의존성은 늘지 않았으나 배포 휠에는 위 크레이트가
+들어간다. 이 예외를 유지할지는 사용자 결정 사항이다.
+
 ## 배포용 HWP 재구현의 근거와 한계
 
 `dochan/hwp/distdoc.py`의 기존 함수 본문은 열람하지 않았다. AST로 모듈 docstring과

@@ -16,7 +16,8 @@ permissions:
 jobs:
   test:
     name: Run test suite
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, where setup-python has no Python 3.9 build.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:

@@ -19,7 +19,7 @@ def run_worker(work, phase, mode, roots, output, baseline_root):
     env = dict(os.environ, DOCHAN_XLS_RUST=mode, PYTHONDONTWRITEBYTECODE="1")
     source = ["--source", str(baseline_root)] if mode == "0" and baseline_root else []
     subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
-        [sys.executable, "-m", "scripts.benchmark_xls_rust_pilot",
+        [sys.executable, "-m", "scripts.benchmark_xls_rust",
          "--worker", phase, "--output", str(output), *source, *roots],
         cwd=work, env=env, check=True,
     )
@@ -77,7 +77,7 @@ def measure(roots, phase):
         class ObservedModule:
             SheetCellReader = ObservedReader
 
-        xls._load_xls_rust_pilot = ObservedModule
+        xls._load_xls_rust = ObservedModule
 
     for name in paths:
         start_calls = native_calls
@@ -130,20 +130,20 @@ def main():
 
     report = {"python": sys.version.split()[0], "large_file_bytes": LARGE_FILE_BYTES}
     if args.phase in ("parity", "both"):
-        baseline, pilot = run("parity", "0"), run("parity", "1")
-        unchanged = baseline["files"] == pilot["files"]
+        baseline, rust = run("parity", "0"), run("parity", "1")
+        unchanged = baseline["files"] == rust["files"]
         fields = ("markdown_sha256", "json_sha256", "text_sha256", "errors_sha256")
         verified = sum(set(fields).issubset(case) for case in baseline["files"].values())
         failures = sum("failure" in case for case in baseline["files"].values())
-        coverage = {key: value for key, value in pilot.items() if key != "files"}
+        coverage = {key: value for key, value in rust.items() if key != "files"}
         report["parity"] = dict(coverage, files=len(baseline["files"]),
                                 matches=unchanged, fully_verified=verified, baseline_failures=failures)
         print(f"parity: {report['parity']}", flush=True)
         if not unchanged or verified != len(baseline["files"]):
-            differences = sorted(set(baseline["files"]).union(pilot["files"]))
+            differences = sorted(set(baseline["files"]).union(rust["files"]))
             differences = [
                 name for name in differences
-                if baseline["files"].get(name) != pilot["files"].get(name)
+                if baseline["files"].get(name) != rust["files"].get(name)
             ]
             report["parity"]["different_files"] = differences
             prefix.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -156,11 +156,11 @@ def main():
                 runs[mode].append(run("timing", mode, round_number))
         report["timing"] = {"runs": runs}
         for key in ("parsing_seconds", "large_parsing_seconds"):
-            baseline, pilot = (
+            baseline, rust = (
                 statistics.median(run[key] for run in runs[mode]) for mode in ("0", "1")
             )
             report["timing"][key] = {
-                "baseline": baseline, "pilot": pilot, "reduction": 1 - pilot / baseline
+                "baseline": baseline, "rust": rust, "reduction": 1 - rust / baseline
             }
         print(f"timing medians: { {k: v for k, v in report['timing'].items() if k != 'runs'} }")
     prefix.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

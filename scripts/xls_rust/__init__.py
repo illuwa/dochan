@@ -1,4 +1,4 @@
-"""Recordable Python reference for the XLS worksheet cell decoder pilot."""
+"""Recordable Python reference for the XLS worksheet cell decoder."""
 
 import struct
 

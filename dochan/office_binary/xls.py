@@ -563,8 +563,8 @@ def parse_biff_workbook(data: bytes, workbook_stream: str = "Workbook",
             for paragraph in _sheet_header_footer_elements(sheet, path=sheet_path):
                 section.elements.append(paragraph)
             batch_cell_refs = (
-                sheet.offset > 0 and len(sheet_streams[sheet_index]) >= _RUST_PILOT_MIN_BYTES
-                and _load_xls_rust_pilot() is not None
+                sheet.offset > 0 and len(sheet_streams[sheet_index]) >= _RUST_MIN_BYTES
+                and _load_xls_rust() is not None
             )
             table = _sheet_to_table(sheet, path=sheet_path, errors=doc.errors, budget=workbook_budget,
                                     text_budget=text_budget, batch_cell_refs=batch_cell_refs)
@@ -876,11 +876,11 @@ if os.environ.get("DOCHAN_DISABLE_ACCEL") != "1" and os.environ.get("DOCHAN_XLS_
     except ImportError:
         pass
 XLS_SHEET_BACKEND = "rust" if _xls_sheet_rust is not None else "python"
-_RUST_PILOT_MIN_BYTES = 64 * 1024
-_RUST_PILOT_RECORDS = frozenset((0x0208, 0x0201, 0x0001, 0x00BE, 0x00FD, 0x0203, 0x0003, 0x027E, 0x00BD))
+_RUST_MIN_BYTES = 64 * 1024
+_RUST_RECORDS = frozenset((0x0208, 0x0201, 0x0001, 0x00BE, 0x00FD, 0x0203, 0x0003, 0x027E, 0x00BD))
 
 
-def _load_xls_rust_pilot():
+def _load_xls_rust():
     """Return the native sheet-cell reader, or None to use the Python parser."""
     return _xls_sheet_rust
 
@@ -1004,8 +1004,8 @@ def _parse_sheet_records(
     drawing_chars = 0
     format_number = _format_number_with_format
     rust_reader = None
-    if sheet.offset > 0 and len(data) >= _RUST_PILOT_MIN_BYTES:
-        rust = _load_xls_rust_pilot()
+    if sheet.offset > 0 and len(data) >= _RUST_MIN_BYTES:
+        rust = _load_xls_rust()
         if rust is not None:
             format_number = _large_sheet_number_formatter(number_formatter, date_1904)
             tables = _rust_xf_tables(formats, xf_formats, xf_fonts, fonts)
@@ -1045,7 +1045,7 @@ def _parse_sheet_records(
                 if record_type == 0x000A:
                     chart_depth -= 1
                 continue
-        if rust_reader is not None and not chart_depth and record_type in _RUST_PILOT_RECORDS:
+        if rust_reader is not None and not chart_depth and record_type in _RUST_RECORDS:
             if len(sheet.cells) >= MAX_BIFF_DENSE_CELLS:
                 # Python can still update existing cells and emit the exact limit diagnostic.
                 rust_reader = None

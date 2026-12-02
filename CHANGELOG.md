@@ -7,6 +7,12 @@
 1.21.0 뒤의 속도 릴리스다. 변환 출력은 바뀌지 않는다. 가속 휠에 대형 XLS 시트용 Rust 확장 `_xls_sheet_rust` 가 새로 들어가 MINOR 로 올렸다.
 확장이 없는 설치(순수 휠·sdist)는 이전과 같이 파이썬 파서로 동작한다. Rust 확장은 pyo3 를 링크하며 이는 "C 가속은 처음부터 직접 작성" 원칙의 문서화된 예외다.
 
+### 성능 (2026-12-01 — `Document._find_recursive` import 지연 캐시, 출력 불변)
+
+- 표 셀·캡션·머리글/바닥글·각주마다 일어나는 `Document._find_recursive` 재귀 호출이 호출마다 import 문을 다시 실행하던 비용을 모듈 수준 지연 캐시(`_container_types()`)로 없앴다.
+  공개 문서 변환(HWP·HWPX·PDF 120개, Python 3.13) 중앙값이 C 가속에서 1.468 → 1.422초(−3.1%, HWP −5.9%), 순수 경로에서 4.820 → 4.741초(−1.7%)로 줄었고 출력 해시는 모든 실행에서 같았다(9cb986d).
+- `Document.find_all` 도 호출마다 실행하던 import 4줄을 같은 캐시로 바꿨다(리팩터링, 동작 불변). 캐시를 채운 뒤 `find_all` 호출에서 import 가 일어나지 않는 테스트를 추가했다(86882c8).
+
 ### 성능 (2026-12-01 — 대형 XLS 시트 Rust 확장을 가속 휠에 정식 편입, 출력 불변)
 
 - 64 KiB 이상 BIFF 시트의 셀 레코드(ROW·BLANK·MULBLANK·LABELSST·NUMBER·RK·MULRK 연속 구간)를 읽는 Rust 확장

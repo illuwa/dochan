@@ -49,7 +49,7 @@ PATCH release.
      --tag "v${DOCHAN_VERSION}" \
      --wheel "${DOCHAN_DIST_DIR}"/*.whl
    ```
-   The accelerated wheels also build the Rust XLS extension (`rust/xls-sheet-pilot`, pyo3). A local `DOCHAN_BUILD_ACCEL=1`
+   The accelerated wheels also build the Rust XLS extension (`rust/xls-sheet`, pyo3). A local `DOCHAN_BUILD_ACCEL=1`
    build needs `cargo` (Rust 1.99.0, as pinned in the workflow); without it the extension is skipped and
    `scripts/verify_accel_wheel.py` rejects the wheel. CI installs the pinned toolchain itself.
 4. Before the first release, configure the GitHub `pypi` environment:

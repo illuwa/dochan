@@ -22,7 +22,7 @@
   이전에는 `DOCHAN_XLS_RUST=1` 과 수동 빌드가 필요한 파일럿이었다. 이제 확장이 있으면 기본으로 쓰이고,
   `DOCHAN_DISABLE_ACCEL=1` 또는 `DOCHAN_XLS_RUST=0` 이면 파이썬 파서로 돌아간다. 확장이 없는 설치(순수 휠·sdist)도 같다.
   수식·복합 개체·서식 문자열·예산 경계는 기존 파이썬 파서가 처리하며 변환 결과와 진단은 바뀌지 않는다
-  (공개 XLS 721개 해시 일치, [기록](docs/benchmarks/2026-11-29-xls-rust-pilot.md)).
+  (공개 XLS 721개 해시 일치, [기록](docs/benchmarks/2026-11-29-xls-rust.md)).
   게시된 1.22.0 macOS arm64 휠에서 같은 721개를 확장 끔(`DOCHAN_XLS_RUST=0`)과 기본값으로 5회 교대 측정한 중앙값은 전체 파싱 18.721 → 15.376초(**−17.87%**),
   대형 27개 13.477 → 10.475초(**−22.27%**)이고 출력·진단은 721/721개 일치했다. Apple M5 Pro·Python 3.9 한 대에서 잰 값이며 부하에 민감하다([기록](docs/benchmarks/2026-12-02-xls-rust-pypi-1.22.0.md)).
 - 빌드: `setup.py` 가 `cargo build --locked --release` 로 확장을 만들어 `dochan/office_binary/` 에 놓는다(cargo 가 없으면 건너뛰고

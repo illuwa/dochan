@@ -6,8 +6,8 @@ PyPI에 게시된 dochan 1.22.0 macOS arm64 휠(`cp39-abi3-macosx_11_0_arm64`)�
 
 ## 측정 방법
 
-- 입력은 [정식 편입 검증](2026-11-29-xls-rust-pilot.md)과 같은 공개 XLS 일반 파일 721개다(Apache POI·LibreOffice·Apache Tika 세 디렉터리). 512 KiB 이상 27개를 대형 그룹으로 고정했다.
-- `scripts/benchmark_xls_rust_pilot.py --rounds 5` 를 저장소 소스가 아닌 설치한 휠의 `dochan` 으로 돌렸다(스크립트만 별도 디렉터리로 복사). 별도 프로세스에서 두 경로를 교대로 실행하고, 파일마다 `Dochan(path)` 가 반환될 때까지의 시간을 합산한 값의 중앙값을 쓴다.
+- 입력은 [정식 편입 검증](2026-11-29-xls-rust.md)과 같은 공개 XLS 일반 파일 721개다(Apache POI·LibreOffice·Apache Tika 세 디렉터리). 512 KiB 이상 27개를 대형 그룹으로 고정했다.
+- `scripts/benchmark_xls_rust.py --rounds 5` 를 저장소 소스가 아닌 설치한 휠의 `dochan` 으로 돌렸다(스크립트만 별도 디렉터리로 복사). 별도 프로세스에서 두 경로를 교대로 실행하고, 파일마다 `Dochan(path)` 가 반환될 때까지의 시간을 합산한 값의 중앙값을 쓴다.
 - 일치 검사는 두 경로의 Markdown·JSON·일반 텍스트·순서가 포함된 진단 SHA-256을 파일별로 비교한다.
 - 측정 시작 전 다른 작업(Xcode 시뮬레이터 빌드)으로 1분 부하 평균이 15를 넘어 약 4로 내려갈 때까지 기다렸다. 측정 시작과 끝의 1분 부하 평균은 약 4(3.95, 3.81)였고, 측정 중 부하는 따로 기록하지 않았다. 5회 모두 같은 방향이었다.
 
@@ -27,7 +27,7 @@ PyPI에 게시된 dochan 1.22.0 macOS arm64 휠(`cp39-abi3-macosx_11_0_arm64`)�
 | 5 | 파이썬 → Rust | 18.624초 | 15.376초 | 13.340초 | 10.475초 |
 
 - 출력 일치: Markdown·JSON·일반 텍스트·진단이 721/721개에서 같았고 변환 실패(기준 쪽)는 0개였다.
-- Rust 경로가 레코드를 처리한 파일은 41개(대형 17개), 연속 구간은 35,285개였다. [정식 편입 전 측정](2026-11-29-xls-rust-pilot.md)과 같은 값이다.
+- Rust 경로가 레코드를 처리한 파일은 41개(대형 17개), 연속 구간은 35,285개였다. [정식 편입 전 측정](2026-11-29-xls-rust.md)과 같은 값이다.
 - 회차별로 Rust가 파이썬보다 항상 빨랐다(회차별 전체 단축 14.0%~18.8%, 중앙값 기준 17.87%). 1회차는 두 경로 모두 가장 느렸고 부하가 아직 내려오는 중이었다.
 - 앞서 정식 편입 때 잰 5회 중앙값(전체 −18.51%, 대형 −22.10%)과 같은 범위다. 같은 날 3회 측정이 15%에 못 미친 적이 있어 이 수치는 장비 부하에 민감하다. 한 번의 측정으로 일반 환경의 15% 달성을 단정하지 않는다.
 - 다른 플랫폼(manylinux·macOS x86_64) 휠은 이 장비에서 실행할 수 없어 측정하지 않았다.
@@ -39,6 +39,6 @@ work="$(mktemp -d)"
 cp -R scripts "$work/scripts"
 python3 -m venv "$work/venv"
 "$work/venv/bin/pip" install --only-binary=:all: dochan==1.22.0
-cd "$work" && ./venv/bin/python -m scripts.benchmark_xls_rust_pilot --rounds 5 --output corpus.json \
+cd "$work" && ./venv/bin/python -m scripts.benchmark_xls_rust --rounds 5 --output corpus.json \
   /path/to/poi-src/test-data/spreadsheet /path/to/lo-src/sc/qa/unit/data /path/to/tika-test-docs
 ```

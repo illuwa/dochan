@@ -166,8 +166,8 @@ jobs:
         env:
           PYO3_PYTHON: python
         run: |
-          cargo test --locked --release --manifest-path rust/xls-sheet-pilot/Cargo.toml
-          cargo clippy --locked --release --manifest-path rust/xls-sheet-pilot/Cargo.toml -- -D warnings
+          cargo test --locked --release --manifest-path rust/xls-sheet/Cargo.toml
+          cargo clippy --locked --release --manifest-path rust/xls-sheet/Cargo.toml -- -D warnings
 
   # Run on pull requests as well as pushes; only publication is tag-gated.
   wheels:

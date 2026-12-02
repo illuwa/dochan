@@ -97,7 +97,7 @@ if os.environ.get("DOCHAN_BUILD_ACCEL") == "1":
                             "dochan/pdf/_clayout.c", "dochan/pdf/_csegments.h"]),
         # Rust (pyo3, abi3-py39): large XLS sheet cell records; the Python parser is the fallback.
         RustExtension("dochan.office_binary._xls_sheet_rust",
-                      "rust/xls-sheet-pilot/Cargo.toml", "_xls_sheet_rust"),
+                      "rust/xls-sheet/Cargo.toml", "_xls_sheet_rust"),
     ]
 
 setup(

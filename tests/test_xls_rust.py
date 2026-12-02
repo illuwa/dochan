@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from dochan.office_binary import xls
-from scripts.xls_rust_pilot import decode_cell_records
+from scripts.xls_rust import decode_cell_records
 
 from test_xls_reader import (
     _blank, _bof, _boundsheet, _labelsst, _mulblank, _mulrk, _number,
@@ -43,9 +43,9 @@ def test_large_sheet_uses_native_path_and_preserves_document(native, monkeypatch
     )
     sheet = _bof() + cells + _record(0x000A)
     globals_start = _bof() + _sst(["record"])
-    offset = len(globals_start) + len(_boundsheet(0, "Pilot")) + len(_record(0x000A))
-    data = globals_start + _boundsheet(offset, "Pilot") + _record(0x000A) + sheet
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
+    offset = len(globals_start) + len(_boundsheet(0, "Rust")) + len(_record(0x000A))
+    data = globals_start + _boundsheet(offset, "Rust") + _record(0x000A) + sheet
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: None)
     expected = xls.parse_biff_workbook(data)
 
     class Observed:
@@ -62,7 +62,7 @@ def test_large_sheet_uses_native_path_and_preserves_document(native, monkeypatch
             return SimpleNamespace(apply=read)
 
     observed = Observed()
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: observed)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: observed)
     actual = xls.parse_biff_workbook(data)
     assert observed.consumed > 64 * 1024
     assert actual == expected
@@ -74,17 +74,17 @@ def test_native_prefix_preserves_python_fallback_and_limit_diagnostics(native, m
         _row_record(0) + _labelsst(0, 0, 0) + _blank(0, 0)
         + _mulblank(0, 1, 3) + _number(0, 1, 17.5) + _record(0x000A)
     )
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
     monkeypatch.setattr(xls, "MAX_BIFF_DENSE_CELLS", 3)
 
     def parse():
-        sheet = xls._SheetInfo(name="Pilot", offset=1)
+        sheet = xls._SheetInfo(name="Rust", offset=1)
         xls._parse_sheet_records(data, sheet, ["text"], {0: '"ID:"@'}, [0], [], [], [])
         return sheet
 
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: None)
     expected = parse()
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: native)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: native)
     actual = parse()
     assert actual == expected
     assert actual.cells[(0, 0)] == "ID:text"
@@ -94,16 +94,16 @@ def test_native_prefix_preserves_python_fallback_and_limit_diagnostics(native, m
 def test_native_numbers_preserve_display_and_original_bits(native, monkeypatch):
     values = [0.0, -0.0, 1.5, -123456789012345.0, 999999999999999.0, 1e15]
     data = b"".join(_number(0, col, value) for col, value in enumerate(values))
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
 
     def parse():
-        sheet = xls._SheetInfo(name="Pilot", offset=1)
+        sheet = xls._SheetInfo(name="Rust", offset=1)
         xls._parse_sheet_records(data, sheet, [], {}, [], [], [], [])
         return sheet
 
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: None)
     expected = parse()
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: native)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: native)
     actual = parse()
     for col in range(len(values)):
         lhs, rhs = actual.cells[(0, col)], expected.cells[(0, col)]
@@ -113,11 +113,11 @@ def test_native_numbers_preserve_display_and_original_bits(native, monkeypatch):
 
 
 def test_large_table_reuses_column_labels_without_changing_provenance(monkeypatch):
-    sheet = xls._SheetInfo(name="Pilot", offset=1)
+    sheet = xls._SheetInfo(name="Rust", offset=1)
     sheet.cells = {(104, 24): "Y", (105, 25): "Z", (109, 26): "AA", (110, 255): "IV"}
     sheet.comments[(104, 24)] = "note"
     sheet.hyperlinks[(105, 25)] = "https://example.org"
-    expected = xls._sheet_to_table(sheet, "Workbook#Pilot")
+    expected = xls._sheet_to_table(sheet, "Workbook#Rust")
     calls = []
     cell_ref = xls._cell_ref
 
@@ -126,7 +126,7 @@ def test_large_table_reuses_column_labels_without_changing_provenance(monkeypatc
         return cell_ref(row, col)
 
     monkeypatch.setattr(xls, "_cell_ref", observed)
-    actual = xls._sheet_to_table(sheet, "Workbook#Pilot", batch_cell_refs=True)
+    actual = xls._sheet_to_table(sheet, "Workbook#Rust", batch_cell_refs=True)
 
     assert actual == expected
     assert calls == [(0, col) for col in range(256)]
@@ -136,15 +136,15 @@ def test_large_table_reuses_column_labels_without_changing_provenance(monkeypatc
 
 def test_full_sheet_stops_calling_native_and_keeps_the_limit_diagnostic(native, monkeypatch):
     data = b"".join(_labelsst(0, col, 0) for col in range(12)) + _labelsst(0, 1, 1)
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
     monkeypatch.setattr(xls, "MAX_BIFF_DENSE_CELLS", 2)
 
     def parse():
-        sheet = xls._SheetInfo(name="Pilot", offset=1)
+        sheet = xls._SheetInfo(name="Rust", offset=1)
         xls._parse_sheet_records(data, sheet, ["value", "changed"], {}, [], [], [], [])
         return sheet
 
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: None)
     expected = parse()
     calls = []
 
@@ -158,7 +158,7 @@ def test_full_sheet_stops_calling_native_and_keeps_the_limit_diagnostic(native, 
         return SimpleNamespace(apply=read)
 
     observed = SimpleNamespace(SheetCellReader=open_reader)
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: observed)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: observed)
     actual = parse()
     assert actual == expected
     assert actual.cells[(0, 1)] == "changed"
@@ -169,14 +169,14 @@ def test_full_sheet_stops_calling_native_and_keeps_the_limit_diagnostic(native, 
 def test_large_sheet_reuses_general_display_without_sharing_numeric_cells(native, monkeypatch):
     value = 1.234567890123456
     data = b"".join(_number(0, col, value) for col in range(12)) + _number(0, 12, float("inf"))
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
 
     def parse():
-        sheet = xls._SheetInfo(name="Pilot", offset=1)
+        sheet = xls._SheetInfo(name="Rust", offset=1)
         xls._parse_sheet_records(data, sheet, [], {}, [], [], [], [])
         return sheet
 
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: None)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: None)
     expected = parse()
     converted = []
     display = xls._display_number_with_format
@@ -186,7 +186,7 @@ def test_large_sheet_reuses_general_display_without_sharing_numeric_cells(native
         return display(number, *args, **kwargs)
 
     monkeypatch.setattr(xls, "_display_number_with_format", observe)
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: native)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: native)
     actual = parse()
     assert actual == expected
     assert actual.cells[(0, 0)] is not actual.cells[(0, 1)]
@@ -220,10 +220,10 @@ def test_backend_is_native_by_default_and_every_switch_returns_to_python():
 
 def test_missing_extension_keeps_the_python_parser(monkeypatch):
     monkeypatch.setattr(xls, "_xls_sheet_rust", None)
-    assert xls._load_xls_rust_pilot() is None
+    assert xls._load_xls_rust() is None
     data = _row_record(0) + _number(0, 0, 2.5) + _record(0x000A)
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
-    sheet = xls._SheetInfo(name="Pilot", offset=1)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
+    sheet = xls._SheetInfo(name="Rust", offset=1)
     xls._parse_sheet_records(data, sheet, [], {}, [], [], [], [])
     assert str(sheet.cells[(0, 0)]) == "2.5"
 
@@ -248,9 +248,9 @@ def test_native_panic_becomes_an_ordinary_parse_error(monkeypatch):
         def SheetCellReader(*args):
             raise PanicException("boom")
 
-    monkeypatch.setattr(xls, "_RUST_PILOT_MIN_BYTES", 0)
-    monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: Broken)
-    sheet = xls._SheetInfo(name="Pilot", offset=1)
+    monkeypatch.setattr(xls, "_RUST_MIN_BYTES", 0)
+    monkeypatch.setattr(xls, "_load_xls_rust", lambda: Broken)
+    sheet = xls._SheetInfo(name="Rust", offset=1)
     with pytest.raises(RuntimeError):
         xls._parse_sheet_records(_row_record(0) + _number(0, 0, 1.0), sheet, [], {}, [], [], [], [])
     with pytest.raises(KeyboardInterrupt):
@@ -258,5 +258,5 @@ def test_native_panic_becomes_an_ordinary_parse_error(monkeypatch):
             @staticmethod
             def SheetCellReader(*args):
                 raise KeyboardInterrupt()
-        monkeypatch.setattr(xls, "_load_xls_rust_pilot", lambda: Interrupted)
+        monkeypatch.setattr(xls, "_load_xls_rust", lambda: Interrupted)
         xls._parse_sheet_records(_row_record(0) + _number(0, 0, 1.0), sheet, [], {}, [], [], [], [])

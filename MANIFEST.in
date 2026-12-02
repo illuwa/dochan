@@ -21,7 +21,7 @@ include dochan/pdf/_cheadings.c
 include dochan/pdf/_cbody.c
 include dochan/pdf/_clayout.c
 include dochan/output/_cjson.c
-include rust/xls-sheet-pilot/Cargo.toml
-include rust/xls-sheet-pilot/Cargo.lock
-include rust/xls-sheet-pilot/build.rs
-include rust/xls-sheet-pilot/src/*.rs
+include rust/xls-sheet/Cargo.toml
+include rust/xls-sheet/Cargo.lock
+include rust/xls-sheet/build.rs
+include rust/xls-sheet/src/*.rs

@@ -12,7 +12,8 @@
 - 표 셀·캡션·머리글/바닥글·각주마다 일어나는 `Document._find_recursive` 재귀 호출이 호출마다 import 문을 다시 실행하던 비용을 모듈 수준 지연 캐시(`_container_types()`)로 없앴다.
   게시된 1.21.0·1.22.0 macOS arm64 휠로 공개 문서 변환(press-pairs HWP·HWPX·PDF 120개, Python 3.13)을 한가할 때(load1 < 3) 12회 교대로 잰 중앙값은
   1.461 → 1.418초(**−2.9%**, HWP −6.5%, HWPX −2.2%, PDF −0.9%)이고 12회 모두 1.22.0 이 빨랐으며 24회 출력 해시가 같았다.
-  Apple M5 Pro 한 대에서 잰 값이다([기록](docs/benchmarks/2026-12-02-document-find-cache-pypi-1.22.0.md)). 개발 중 저장소 소스로 잰 값(C 가속 −3.1%, 순수 경로 −1.7%)과 같은 범위다(9cb986d).
+  Apple M5 Pro 한 대에서 잰 값이다([기록](docs/benchmarks/2026-12-02-document-find-cache-pypi-1.22.0.md)). 같은 휠을 순수 경로(`DOCHAN_DISABLE_ACCEL=1`)로 같은 방식으로 잰 12회 교대에서는
+  PDF 파싱이 대부분이라 전체 차이가 드러나지 않았고(−0.3%) HWP 만 12회 모두 줄었다(**−4.6%**). C 가속 값은 개발 중 저장소 소스로 잰 −3.1% 와 같은 범위다(9cb986d).
 - `Document.find_all` 도 호출마다 실행하던 import 4줄을 같은 캐시로 바꿨다(리팩터링, 동작 불변). 캐시를 채운 뒤 `find_all` 호출에서 import 가 일어나지 않는 테스트를 추가했다(86882c8).
 
 ### 성능 (2026-12-01 — 대형 XLS 시트 Rust 확장을 가속 휠에 정식 편입, 출력 불변)

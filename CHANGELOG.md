@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-12-02
+
+1.21.0 뒤의 속도 릴리스다. 변환 출력은 바뀌지 않는다. 가속 휠에 대형 XLS 시트용 Rust 확장 `_xls_sheet_rust` 가 새로 들어가 MINOR 로 올렸다.
+확장이 없는 설치(순수 휠·sdist)는 이전과 같이 파이썬 파서로 동작한다. Rust 확장은 pyo3 를 링크하며 이는 "C 가속은 처음부터 직접 작성" 원칙의 문서화된 예외다.
+
 ### 성능 (2026-12-01 — 대형 XLS 시트 Rust 확장을 가속 휠에 정식 편입, 출력 불변)
 
 - 64 KiB 이상 BIFF 시트의 셀 레코드(ROW·BLANK·MULBLANK·LABELSST·NUMBER·RK·MULRK 연속 구간)를 읽는 Rust 확장

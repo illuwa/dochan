@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [1.22.1] - 2026-12-03
+
+1.22.0 뒤의 정리 릴리스다. 변환 출력과 공개 이름(모듈 `_xls_sheet_rust`, 환경변수 `DOCHAN_XLS_RUST`)은 바뀌지 않는다.
+
+### 변경
+
+- Rust XLS 확장 경로에서 `pilot` 이름을 뺐다. 소스 디렉터리가 `rust/xls-sheet-pilot/` 에서 `rust/xls-sheet/` 로 바뀌어 sdist 안의 경로가 달라지고(`MANIFEST.in`·`setup.py`·CI·`NOTICE` 반영),
+  내부 이름(`_load_xls_rust`·`_RUST_MIN_BYTES`·`_RUST_RECORDS`)과 테스트·벤치마크 스크립트 이름(`tests/test_xls_rust.py`·`scripts/benchmark_xls_rust.py`·`scripts/xls_rust/`)을 맞췄다. 동작은 같다(#29).
+
+### 문서
+
+- 1.22.0 노트에 빠졌던 `Document._find_recursive`·`find_all` import 캐시 항목을 `[1.22.0]` 에 보충했다.
+- 게시된 1.22.0 휠 실측 기록 두 건을 `docs/benchmarks/` 에 추가했다: XLS 721개 Rust 확장 켬·끔 5회 교대(전체 −17.87%·대형 −22.27%, 출력 721/721 일치)와 Document 탐색 import 캐시(press-pairs 120개 12회 교대 −2.9%, HWP −6.5%, 출력 해시 동일).
+
 ## [1.22.0] - 2026-12-02
 
 1.21.0 뒤의 속도 릴리스다. 변환 출력은 바뀌지 않는다. 가속 휠에 대형 XLS 시트용 Rust 확장 `_xls_sheet_rust` 가 새로 들어가 MINOR 로 올렸다.

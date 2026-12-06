@@ -267,3 +267,5 @@ done
 # 잡음 기준은 같은 반복을 1.22.0·1.22.1 가상환경으로 실행한다.
 # 순수 경로 잡음 기준은 load1·load5 가 모두 2 아래일 때 시작하고, 도중에 load1 이 3 이상이 되면 그 12회를 버리고 처음부터 다시 잰다.
 ```
+
+원본 측정값(회차별 HWPX·PDF 값과 실행 직전 load1 포함)과 측정 스크립트(`idle_bench*.sh`, `time_workload.py`)는 저장소 밖 작성자 장비의 `~/dev/personal/dochan-bench-raw/2026-12/` 에 README 와 함께 보관했다.

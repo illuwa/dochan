@@ -623,7 +623,7 @@ class PDFReader:
         return None
 
     def _link_paragraphs(self, pdf: PDFFile, page: dict, page_number: int) -> list:
-        """페이지 /Annots 의 링크 주석에서 URI 를 추출해 문단으로 반환."""
+        """페이지 끝의 링크 및 비활성 외부 문서 참조를 대상별로 한 번씩 낸다."""
         annots = pdf.resolve(page.get("Annots"))
         if not isinstance(annots, list):
             return []
@@ -635,7 +635,21 @@ class PDFReader:
             if not isinstance(annot, dict) or str(annot.get("Subtype", "")) != "Link":
                 continue
             url = destinations.annotation_target(annot)
-            if not url or url in seen:
+            if not url:
+                description = destinations.remote_description(annot)
+                if not description or ("GoToR", description) in seen:
+                    continue
+                if len(description) > destinations.remote_remaining:
+                    pdf.warnings.append("WARN: PDF 외부 문서 참조 텍스트 한도 초과")
+                    destinations.remote_remaining = 0
+                    continue
+                destinations.remote_remaining -= len(description)
+                seen.add(("GoToR", description))
+                provenance = Provenance(source_format="pdf", page=page_number, path="annots/GoToR")
+                paragraphs.append(Paragraph(
+                    runs=[TextRun(text=description, provenance=provenance)], provenance=provenance))
+                continue
+            if url in seen:
                 continue
             seen.add(url)
             provenance = Provenance(source_format="pdf", page=page_number, path="annots")

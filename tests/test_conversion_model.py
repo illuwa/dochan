@@ -1,6 +1,8 @@
 import pytest
 import json
 import re
+import subprocess
+import sys
 
 from dochan.conversion import AssetRef, ConversionResult, Provenance
 from dochan.model.document import Document, Paragraph, Section, TextRun
@@ -11,6 +13,18 @@ from dochan.model.table import Cell, Table
 from dochan.output.json_out import to_dict, to_json
 from dochan.output.markdown import to_markdown
 from dochan.output.plain_text import to_plain_text
+
+
+def test_import_defers_mhtml_and_mathml_dependencies():
+    code = """
+import sys
+before = set(sys.modules)
+import dochan
+print(sorted((set(sys.modules) - before) & {'ssl', 'urllib.request', 'email.policy', 'email.parser'}))
+"""
+    result = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
+        [sys.executable, '-c', code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == '[]'
 
 
 def test_provenance_defaults_are_empty_and_serializable():

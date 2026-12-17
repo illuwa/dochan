@@ -160,6 +160,25 @@ def test_formula_reused_content_mcid_does_not_consume_unrelated_prose(tmp_path):
     assert "GLYPH" in to_markdown(doc)
 
 
+def test_formula_mathml_pdf_label_only_in_text_with_single_mcr(tmp_path):
+    def read_label(parent="mtext", ns="http://iso.org/pdf2/ssn", multiple=False):
+        kid = "<< /Type /MCR /Pg 3 0 R /MCID 0 >>"
+        if multiple:
+            kid = f"[{kid} {kid}]"
+        return _read(tmp_path, formula="", kids="8 0 R", extra={
+            8: "<< /S /math /NS 9 0 R /K 10 0 R >>",
+            9: "<< /Type /Namespace /NS (http://www.w3.org/1998/Math/MathML) >>",
+            10: f"<< /S /{parent} /NS 9 0 R /K 11 0 R >>",
+            11: f"<< /S /Lbl /NS << /NS ({ns}) >> /K {kid} >>"})
+
+    for doc in (read_label(parent="mi"), read_label(ns="other"), read_label(multiple=True)):
+        assert not doc.find_all("equation")
+        assert "GLYPH" in to_markdown(doc)
+    doc = read_label()
+    assert [eq.latex for eq in doc.find_all("equation")] == [r"\text{GLYPH}"]
+    assert all("GLYPH" not in p.text for p in doc.find_all("paragraph"))
+
+
 def test_formula_foreign_mathml_child_preserves_whole_equation(tmp_path):
     doc = _read(tmp_path, formula="", kids="8 0 R", extra={
         8: "<< /S /math /NS 9 0 R /K [10 0 R 11 0 R] >>",

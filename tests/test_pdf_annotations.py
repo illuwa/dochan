@@ -92,6 +92,47 @@ def test_pdf_destination_cycles_and_remote_actions_are_not_local(tmp_path):
     assert any("목적지" in error for error in doc.errors)
 
 
+def test_remote_destination_preserves_names_and_pages_as_inert_text(tmp_path):
+    named = "<< /Subtype /Link /A << /S /GoToR /F (../other.pdf) /D (15) >> >>"
+    doc = _read(tmp_path, [
+        named, named,
+        "<< /Subtype /Link /A << /S /GoToR /F 10 0 R /D [0 /Fit] >> >>",
+        "<< /Subtype /Link /A << /S /GoToR /F (../other.pdf) /D /Index >> >>",
+        "<< /Subtype /Link /A << /S /GoToR /F (bad.pdf) /D [-1 /Fit] >> >>",
+    ], {10: "<< /Type /Filespec /F (old.pdf) /UF <feffd55c002e007000640066> >>"})
+    paragraphs = doc.find_all("paragraph")
+    assert [p.text for p in paragraphs] == [
+        "Body", "Remote PDF: ../other.pdf (destination: 15)",
+        "Remote PDF: 한.pdf (page: 1)", "Remote PDF: ../other.pdf (destination: Index)",
+    ]
+    assert not any(r.link for p in paragraphs for r in p.runs)
+    assert "#page-" not in to_markdown(doc)
+
+
+def test_remote_file_text_cannot_create_markdown_links_or_html(tmp_path):
+    doc = _read(tmp_path, [
+        "<< /Subtype /Link /A << /S /GoToR /F (a`[x]\\(https://example.org\\)\\n<b>) /D [2 /Fit] >> >>"
+    ])
+    md = to_markdown(doc)
+    assert md == "Body\n\n`` Remote PDF: a`[x](https://example.org) <b> (page: 3) ``"
+    parser = pytest.importorskip("markdown_it").MarkdownIt("commonmark")
+    html = parser.render(md)
+    assert "<a " not in html and "<b>" not in html
+
+
+def test_remote_link_budget_preserves_body_and_other_link_types(tmp_path, monkeypatch):
+    from dochan.pdf import annotations
+
+    monkeypatch.setattr(annotations, 'MAX_REMOTE_TEXT_TOTAL', 10)
+    doc = _read(tmp_path, [
+        "<< /Subtype /Link /A << /S /GoToR /F (other.pdf) /D [0 /Fit] >> >>",
+        "<< /Subtype /Link /A << /S /GoToR /F (other.pdf) /D (name) >> >>",
+        "<< /Subtype /Link /A << /S /URI /URI (https://example.org) >> >>",
+    ])
+    assert [p.text for p in doc.find_all('paragraph')] == ['Body', '<https://example.org>']
+    assert sum('외부 문서 참조' in error for error in doc.errors) == 1
+
+
 def test_pdf_link_attaches_only_overlapping_body_characters(tmp_path):
     doc = _read(tmp_path, [
         "<< /Subtype /Link /Rect [96 717 114 731] /A << /S /URI /URI (https://example.org) >> >>",

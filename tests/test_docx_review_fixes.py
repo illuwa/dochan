@@ -61,6 +61,22 @@ def test_docx_completed_model_does_not_retain_xml_elements(tmp_path):
         for caption in getattr(item, 'caption', []):
             assert not hasattr(caption, '_source_element')
 
+
+def test_docx_caption_matching_never_stores_xml_on_model(tmp_path, monkeypatch):
+    from dochan.model.document import Paragraph
+    from dochan.model.image import Image
+
+    def check_assignment(obj, key, value):
+        assert key not in ('_source_element', '_image_target')
+        object.__setattr__(obj, key, value)
+
+    for cls in (Paragraph, Table, Image):
+        monkeypatch.setattr(cls, '__setattr__', check_assignment)
+    body = CAPTION % '표' + table() + paragraph('간격') + CAPTION % '사진'
+    doc = read(tmp_path, body + '<w:p><w:r>' + IMAGE + '</w:r></w:p>')
+    assert doc.find_all('table')[0].caption_text == '표'
+    assert doc.find_all('image')[0].caption_text == '사진'
+
 def test_docx_sequential_captions_skip_already_captioned_target(tmp_path):
     doc = read(tmp_path, CAPTION % 'first' + table() + CAPTION % 'second' + table())
     assert [e.caption_text for e in doc.find_all('table')] == ['first', 'second']

@@ -22,6 +22,7 @@ def parse_para_text(data: bytes) -> dict:
         'ctrl_positions': list,   # 확장 컨트롤 위치 목록 [(char_index, char_code)]
         'field_marks': list,      # 필드 경계 [(text_offset, 'start', ctrlId) | (text_offset, 'end', None)]
         'raw_to_text': list,      # 원시 WCHAR 경계별 반환 텍스트 오프셋
+        'terminal_cr': bool,      # 마지막 WCHAR가 실제 문단 종료 코드인 경우
     }
 
     field_marks 의 text_offset 은 반환 text 문자열 안의 오프셋이다 (char_index 와
@@ -38,6 +39,7 @@ def parse_para_text(data: bytes) -> dict:
     char_index = 0
     text_offset = 0
     i = 0
+    terminal_cr = False
 
     while i < len(data) - 1:
         plain = _PLAIN_BMP.match(data, i)
@@ -80,6 +82,7 @@ def parse_para_text(data: bytes) -> dict:
 
         elif char_code == 13:
             # 문단 끝
+            terminal_cr = i + 2 == len(data)
             break
 
         elif char_code == 0:
@@ -136,4 +139,5 @@ def parse_para_text(data: bytes) -> dict:
         'field_raw_marks': field_raw_marks,
         'inline_controls': inline_controls,
         'raw_to_text': raw_to_text,
+        'terminal_cr': terminal_cr,
     }

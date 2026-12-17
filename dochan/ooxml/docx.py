@@ -1,7 +1,5 @@
 """Native DOCX reader."""
 from dataclasses import dataclass, replace
-from email import policy
-from email.parser import BytesParser
 from html.parser import HTMLParser
 import posixpath
 import re
@@ -309,7 +307,7 @@ class DOCXReader:
 
         section.elements.extend(headers)
         section.elements.extend(self._core_property_elements(core_properties))
-        section.elements.extend(self._parse_block_elements(body, [0], numbering))
+        section.elements.extend(self._parse_block_elements(body, [0], numbering, {}, {}))
 
         section.elements.extend(footers)
 
@@ -327,7 +325,6 @@ class DOCXReader:
                                 if not getattr(image, "_anchored", False))
         doc.assets = getattr(self, "_assets", [])
         doc.sections.append(section)
-        self._release_source_elements(doc)
         self._parents.clear()
         self._sibling_positions.clear()
         self._package = None
@@ -348,29 +345,16 @@ class DOCXReader:
                     self._sibling_positions[child] = position
             self._parents[root] = None
 
-    def _release_source_elements(self, doc):
-        """캡션 결합이 끝나면 모델에 임시로 붙인 XML 참조를 제거한다."""
-        stack = [doc]
-        seen = set()
-        while stack:
-            value = stack.pop()
-            if id(value) in seen:
-                continue
-            seen.add(id(value))
-            if isinstance(value, (list, tuple)):
-                stack.extend(value)
-            elif hasattr(value, "__dict__"):
-                value.__dict__.pop("_source_element", None)
-                value.__dict__.pop("_image_target", None)
-                stack.extend(value.__dict__.values())
-
     def _parse_block_elements(
         self,
         container,
         paragraph_index_ref: List[int],
         numbering,
+        sources,
+        image_targets,
         depth: int = 0,
     ) -> List[object]:
+        """캡션 인접성 정보는 본문 재귀 호출끼리만 공유하고 모델에는 남기지 않는다."""
         if not self._structure_depth_allowed(depth):
             return []
         self._register_tree(container)
@@ -384,7 +368,11 @@ class DOCXReader:
                     numbering=numbering,
                 )
                 paragraph_index_ref[0] += 1
-                elements.extend(self._paragraph_flow(para))
+                blocks = self._paragraph_flow(para, image_targets)
+                for block in blocks:
+                    if isinstance(block, (Paragraph, Image)):
+                        sources[id(block)] = child
+                elements.extend(blocks)
             elif child.tag in (f"{{{M_NS}}}oMathPara", f"{{{M_NS}}}oMath"):
                 elements.extend(self._equations_in(child, include_self=True))
             elif child.tag == f"{{{W_NS}}}commentRangeEnd":
@@ -398,7 +386,7 @@ class DOCXReader:
             elif child.tag == f"{{{W_NS}}}tbl":
                 table = self._parse_table(
                     child, paragraph_index_ref[0], structure_depth=depth)
-                table._source_element = child
+                sources[id(table)] = child
                 elements.append(table)
             elif child.tag in (
                 f"{{{W_NS}}}sdt",
@@ -409,7 +397,7 @@ class DOCXReader:
             ):
                 elements.extend(
                     self._parse_block_elements(
-                        child, paragraph_index_ref, numbering, depth + 1,
+                        child, paragraph_index_ref, numbering, sources, image_targets, depth + 1,
                     )
                 )
             elif child.tag == f"{{{W_NS}}}moveFrom":
@@ -418,12 +406,12 @@ class DOCXReader:
                 preferred = self._alternate_content_preferred_child(child)
                 elements.extend(
                     self._parse_block_elements(
-                        preferred, paragraph_index_ref, numbering, depth + 1,
+                        preferred, paragraph_index_ref, numbering, sources, image_targets, depth + 1,
                     )
                 )
-        return self._attach_captions(elements)
+        return self._attach_captions(elements, sources, image_targets)
 
-    def _paragraph_flow(self, para):
+    def _paragraph_flow(self, para, image_targets=None):
         """이미지 참조는 문단에 남기고 블록 차트만 앵커에서 펼친다."""
         elements = []
         runs = []
@@ -438,9 +426,8 @@ class DOCXReader:
             if any(r.text.strip() for r in runs):
                 block = replace(para, runs=list(runs),
                                 heading_level=para.heading_level if not elements else 0)
-                block._source_element = getattr(para, "_source_element", None)
-                if len(images) == 1:
-                    block._image_target = images[0]
+                if image_targets is not None and len(images) == 1:
+                    image_targets[id(block)] = images[0]
                 elements.append(block)
             elements.extend(images)
             runs.clear()
@@ -460,7 +447,6 @@ class DOCXReader:
                 continue
             for item in flow:
                 if isinstance(item, Image):
-                    item._source_element = getattr(para, "_source_element", None)
                     item._anchored = True
                     images.append(item)
                 else:
@@ -495,7 +481,7 @@ class DOCXReader:
             style = getattr(self, "_paragraph_styles", {}).get(style, "")
         return ""
 
-    def _attach_captions(self, elements):
+    def _attach_captions(self, elements, sources, image_targets):
         remove = set()
         for index, elem in enumerate(elements):
             kind = getattr(elem, "_caption_kind", "")
@@ -506,12 +492,12 @@ class DOCXReader:
                 position = index + offset
                 if 0 <= position < len(elements):
                     target = elements[position]
-                    target = getattr(target, "_image_target", target)
+                    target = image_targets.get(id(target), target)
                     if isinstance(target, (Table, Image)) and not target.caption and (kind == "any" or
                             kind == "table" and isinstance(target, Table) or
                             kind == "image" and isinstance(target, Image)):
-                        source = getattr(elem, "_source_element", None)
-                        target_source = getattr(target, "_source_element", None)
+                        source = sources.get(id(elem))
+                        target_source = sources.get(id(target))
                         if source is not None and target_source is not None:
                             if self._caption_neighbor(source, offset) is not target_source:
                                 continue
@@ -633,7 +619,6 @@ class DOCXReader:
                 path=path or self._document_part,
             )
         )
-        para._source_element = p_elem
         para.heading_level = self._heading_level(p_elem)
         para._caption_kind = self._caption_kind(p_elem)
         # 부모 목록 표지는 자식 텍스트박스가 카운터를 소비하기 전에 예약한다.
@@ -661,11 +646,8 @@ class DOCXReader:
                 note = Footnote(type=note_type)
             note_para_ids = []
             paragraph_index = 0
-            for block in self._parse_note_blocks(note_elem, paragraph_index, path):
+            for block in self._parse_note_blocks(note_elem, paragraph_index, path, note_para_ids):
                 if isinstance(block, Paragraph):
-                    para_id = _w15_attr(getattr(block, "_source_element", None), "paraId")
-                    if para_id:
-                        note_para_ids.append(para_id)
                     if block.text.strip():
                         note.paragraphs.append(block)
                     paragraph_index += 1
@@ -684,6 +666,7 @@ class DOCXReader:
         container,
         paragraph_index: int,
         path: str,
+        note_para_ids: List[str],
         depth: int = 0,
     ) -> List[object]:
         if not self._structure_depth_allowed(depth):
@@ -698,8 +681,11 @@ class DOCXReader:
                     path=path,
                     structure_depth=depth,
                 )
-                para._source_element = child
-                blocks.extend(self._paragraph_flow(para))
+                flow = self._paragraph_flow(para)
+                para_id = _w15_attr(child, "paraId")
+                if para_id:
+                    note_para_ids.extend(para_id for block in flow if isinstance(block, Paragraph))
+                blocks.extend(flow)
                 paragraph_ref[0] += 1
             elif child.tag == f"{{{W_NS}}}tbl":
                 blocks.append(
@@ -717,7 +703,7 @@ class DOCXReader:
                 f"{{{W_NS}}}moveTo",
             ):
                 nested = self._parse_note_blocks(
-                    child, paragraph_ref[0], path, depth + 1,
+                    child, paragraph_ref[0], path, note_para_ids, depth + 1,
                 )
                 paragraph_ref[0] += sum(isinstance(item, Paragraph) for item in nested)
                 blocks.extend(nested)
@@ -728,6 +714,7 @@ class DOCXReader:
                     self._alternate_content_preferred_child(child),
                     paragraph_ref[0],
                     path,
+                    note_para_ids,
                     depth + 1,
                 )
                 paragraph_ref[0] += sum(isinstance(item, Paragraph) for item in nested)
@@ -1305,6 +1292,9 @@ class DOCXReader:
         return self._html_blocks(html)
 
     def _html_from_mhtml(self, data: bytes) -> str:
+        from email import policy
+        from email.parser import BytesParser
+
         message = BytesParser(policy=policy.default).parsebytes(data)
         if message.is_multipart():
             for part in message.walk():
@@ -2401,7 +2391,6 @@ class DOCXReader:
                     table_depth + 1,
                     structure_depth,
                 )
-                table._source_element = child
                 paragraphs.append(table)
             elif child.tag in (
                 f"{{{W_NS}}}sdt",

@@ -21,6 +21,33 @@ def test_whitespace_only_formatted_run_renders_no_markers():
     assert _md([TextRun(text="앞", bold=True), TextRun(text=" "), TextRun(text="뒤", bold=True)]) == "**앞** **뒤**"
 
 
+def test_emphasis_next_to_punctuation_and_words_preserves_the_formatted_range():
+    assert _md([TextRun("‘지역 통계’", bold=True), TextRun("는")]) == "<strong>‘지역 통계’</strong>는"
+    assert _md([TextRun("앞"), TextRun("(단어)", italic=True), TextRun("뒤")]) == "앞<em>(단어)</em>뒤"
+    assert _md([TextRun("a"), TextRun("!b", bold=True, italic=True)]) == "a<em><strong>!b</strong></em>"
+    assert _md([TextRun("끝.", bold=True), TextRun(""), TextRun("다음")]) == "<strong>끝.</strong>다음"
+    assert _md([TextRun("끝.", bold=True), TextRun(" 다음")]) == "**끝.** 다음"
+    assert _md([TextRun("끝.", bold=True), TextRun(",")]) == "**끝.**,"
+    assert _md([TextRun("끝.", bold=True, link="url"), TextRun("다음")]) == "[**끝.**](url)다음"
+    assert _md([TextRun("앞"), TextRun("(단어)", bold=True, underline=True)]) == "앞<u>**(단어)**</u>"
+    assert _md([TextRun("‘말’", bold=True, link="url"), TextRun("을", link="url")]) == (
+        "[<strong>‘말’</strong>을](url)")
+    assert _md([TextRun("끝. ", italic=True), TextRun("다음")]) == "*끝.* 다음"
+    assert _md([TextRun("앞"), TextRun("(제목)\n본문", bold=True)]) == (
+        "앞<strong>(제목)</strong>\n<strong>본문</strong>")
+
+
+def test_emphasized_footnote_stars_do_not_combine_with_the_delimiters():
+    text = _md([TextRun("기준(5년)", bold=True), TextRun("을 적용"),
+                TextRun("*", superscript=True, bold=True), TextRun("한다")])
+    assert text == r"<strong>기준(5년)</strong>을 적용<sup>**\***</sup>한다"
+    assert _md([TextRun("**", bold=True, superscript=True)]) == r"<sup>**\*\***</sup>"
+
+
+def test_star_divider_is_not_an_inline_note_marker():
+    assert _md([TextRun("********", bold=True)]) == "************"
+
+
 def test_adjacent_runs_with_same_formatting_share_one_pair_of_markers():
     # 한글·워드는 글자 크기나 글꼴만 달라도 런을 가른다. 런마다 마커를 치면 "**제1조(목적)****이 규칙은**" 이 되는데,
     # 구두점 뒤 글자 앞의 `****` 는 CommonMark 에서 닫는 구분자가 아니라서 별표가 글자로 남는다.

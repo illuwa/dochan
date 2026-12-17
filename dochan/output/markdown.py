@@ -5,6 +5,7 @@ AI/LLM에 최적화된 Markdown 출력
 
 from dataclasses import replace
 import re
+import unicodedata
 
 from ..model.document import Document, Paragraph, TextRun
 from ..model.table import Table, Cell, flatten_block_texts
@@ -54,27 +55,42 @@ class _MdContext:
     def add_definition(self, label: str, blocks: list) -> None:
         self._defs.append((label, blocks))
 
-    def definitions(self) -> list:
-        return [_definition_to_md(label, blocks) for label, blocks in self._defs]
+    def definitions(self):
+        for label, blocks in self._defs:
+            yield _definition_to_md(label, blocks)
 
 
 def to_markdown(doc: Document) -> str:
     """Document → Markdown 문자열 변환"""
-    return '\n\n'.join(_markdown_parts(doc))
+    return ''.join(_markdown_chunks(doc))
 
 
 def write_markdown(doc: Document, fp) -> None:
-    """Write sections incrementally, preserving document-wide footnote state."""
-    first = True
-    for part in _markdown_parts(doc):
-        if not first:
-            fp.write('\n\n')
-        fp.write(part)
-        first = False
+    """본문은 블록별로, 최상위 표는 행별로 쓰고 각주 정의는 문서 끝에 쓴다."""
+    for chunk in _markdown_chunks(doc):
+        fp.write(chunk)
 
 
-def _markdown_parts(doc):
+def _markdown_chunks(doc):
     ctx = _MdContext()
+    first = True
+    for block in _markdown_blocks(doc, ctx):
+        if isinstance(block, Table):
+            rows = _table_chunks(block, ctx)
+            head = next(rows, None)
+            if head is None:
+                continue
+        if not first:
+            yield '\n\n'
+        first = False
+        if isinstance(block, Table):
+            yield head
+            yield from rows
+        else:
+            yield block
+
+
+def _markdown_blocks(doc, ctx):
     include_sheet_headings = _should_include_sheet_headings(doc)
     force_sheet_headings = include_sheet_headings and any(
         getattr(getattr(section, 'provenance', None), 'hidden', False)
@@ -83,27 +99,23 @@ def _markdown_parts(doc):
     include_slide_headings = _should_include_slide_headings(doc)
 
     for section in doc.sections:
-        parts = []
-        elements = list(section.elements)
-        if include_sheet_headings:
-            while elements and _is_sheet_preamble(elements[0]):
-                md = _element_to_md(elements.pop(0), ctx)
-                if md:
-                    parts.append(md)
-            sheet_heading = _sheet_heading(section, force=force_sheet_headings)
-            if sheet_heading:
-                parts.append(sheet_heading)
-        elif include_slide_headings:
+        sheet_heading = _sheet_heading(section, force=force_sheet_headings) if include_sheet_headings else ''
+        if include_slide_headings:
             slide_heading = _slide_heading(section)
             if slide_heading:
-                parts.append(slide_heading)
-        for elem in elements:
+                yield slide_heading
+        for elem in section.elements:
+            if sheet_heading and not _is_sheet_preamble(elem):
+                yield sheet_heading
+                sheet_heading = ''
+            if isinstance(elem, Table):
+                yield elem
+                continue
             md = _element_to_md(elem, ctx)
             if md:
-                parts.append(md)
-
-        if parts:
-            yield '\n\n'.join(parts)
+                yield md
+        if sheet_heading:
+            yield sheet_heading
 
     # 각주/미주 정의는 문서 말미에 모은다 — Markdown 에는 페이지 개념이 없다.
     yield from ctx.definitions()
@@ -189,6 +201,11 @@ _CODE_FENCE_OPEN = re.compile(r'^( {0,3})(?=`{3,}|~{3,})', re.M)
 
 
 def _paragraph_to_md(para: Paragraph, ctx=None) -> str:
+    if getattr(para.provenance, 'path', '') == 'annots/GoToR':
+        # 파일명은 임의의 Markdown·HTML을 포함할 수 있다. 링크가 되지 않도록 코드로 감싼다.
+        text = para.text
+        fence = '`' * (1 + max((len(m) for m in re.findall(r'`+', text)), default=0))
+        return f"{fence} {text} {fence}"
     text = _runs_to_md(para.runs, ctx)
     if not text.strip():
         return ""
@@ -239,34 +256,62 @@ def _markdown_runs(runs):
 
 def _runs_to_md(runs: list, ctx=None) -> str:
     """런 목록을 Markdown 으로. 연속하는 동일 링크 런은 하나로 묶어 감싼다."""
-    runs = _markdown_runs(runs)
+    return _inline_runs(_markdown_runs(runs))
+
+
+def _inline_runs(runs, in_label=False):
     parts = []
+    emphasis = []
     index = 0
     total = len(runs)
     while index < total:
-        if runs[index].equation is not None:
-            parts.append(_run_to_md(runs[index]))
-            index += 1
-            continue
-        link = getattr(runs[index], 'link', '')
-        if link:
+        run = runs[index]
+        link = getattr(run, 'link', '')
+        if link and not in_label and run.equation is None:
             end = index
             group = []
             while (end < total and runs[end].equation is None
                    and getattr(runs[end], 'link', '') == link):
                 group.append(runs[end])
                 end += 1
-            inner = ''.join(_run_to_md(run) for run in group)
+            # 링크의 대괄호 바깥 글자는 라벨 안 강조 경계에 영향을 주지 않는다.
+            inner = _inline_runs(group, in_label=True)
             if inner:
                 parts.append(_link_to_md(inner, link))
             index = end
             continue
 
-        text = _run_to_md(runs[index])
+        text = _run_to_md(run)
         if text:
+            if run.bold or run.italic:
+                emphasis.append((len(parts), run))
             parts.append(text)
         index += 1
 
+    return _join_emphasis(parts, emphasis)
+
+
+def _blocked_delimiter(inside, outside):
+    # CommonMark 의 별표는 안쪽이 구두점·기호이고 바깥이 글자이면 열거나 닫을 수 없다.
+    return (not outside.isspace() and unicodedata.category(inside)[0] in 'PS'
+            and unicodedata.category(outside)[0] not in 'PS')
+
+
+def _join_emphasis(parts, emphasis):
+    for index, run in emphasis:
+        part = parts[index]
+        width = (2 if run.bold else 0) + (1 if run.italic else 0)
+        if len(part) <= width:
+            continue
+        left = (index and part.startswith('*') and
+                _blocked_delimiter(part[width], parts[index - 1][-1]))
+        right = (index + 1 < len(parts) and part.endswith('*') and
+                 _blocked_delimiter(part[-width - 1], parts[index + 1][0]))
+        if left or right:
+            # 공백을 추가하거나 구두점을 서식 밖으로 옮기면 원문 범위가 바뀐다.
+            opening = ('<em>' if run.italic else '') + ('<strong>' if run.bold else '')
+            closing = ('</strong>' if run.bold else '') + ('</em>' if run.italic else '')
+            parts[index] = _emphasis_lines(run.text, opening, closing)
     return ''.join(parts)
 
 
@@ -291,6 +336,9 @@ def _run_to_md(run: TextRun) -> str:
         return text
 
     # 서식 적용
+    # 위첨자 각주 표식이 강조 마커와 합쳐지지 않게 한다. 독립된 별표 구분선은 보존한다.
+    if run.superscript and (run.bold or run.italic) and not core.strip('*'):
+        core = '\\*' * len(core)
     if run.bold and run.italic:
         core = _emphasis_lines(core, '***')
     elif run.bold:
@@ -311,7 +359,7 @@ def _run_to_md(run: TextRun) -> str:
     return text
 
 
-def _emphasis_lines(text: str, marker: str) -> str:
+def _emphasis_lines(text: str, marker: str, closing=None) -> str:
     """일반 줄 경계에서만 강조를 닫고 인라인 링크와 코드를 보존한다."""
     lines = []
     for line in _emphasis_parts(text):
@@ -324,7 +372,7 @@ def _emphasis_lines(text: str, marker: str) -> str:
             # Preserve existing escape pairs and quote only the unmatched one.
             if (len(core) - len(core.rstrip('\\'))) % 2:
                 core += '\\'
-            lines.append(f'{lead}{marker}{core}{marker}{trail}')
+            lines.append(f'{lead}{marker}{core}{closing or marker}{trail}')
         else:
             lines.append(line)
     return '\n'.join(lines)
@@ -461,14 +509,22 @@ def _link_to_md(text: str, url: str) -> str:
 
 
 def _table_to_md(table: Table, ctx=None) -> str:
-    if not table.rows:
-        return ""
+    return ''.join(_table_chunks(table, ctx))
 
-    lines = []
+
+def _table_chunks(table: Table, ctx=None):
+    if not table.rows:
+        return
+
+    before, after = _caption_edges(table)
+    if before:
+        yield before
     col_count = table.col_count
     if col_count == 0:
         # 행은 있는데 셀이 하나도 없다 — 대시 없는 가짜 구분선을 만들지 않는다
-        return _with_caption("", table)
+        if after:
+            yield after
+        return
 
     for row_idx, row in enumerate(table.rows):
         cells_text = []
@@ -482,22 +538,26 @@ def _table_to_md(table: Table, ctx=None) -> str:
         while len(cells_text) < col_count:
             cells_text.append("")
 
-        line = "| " + " | ".join(cells_text) + " |"
-        lines.append(line)
+        yield ("\n| " if row_idx else "| ") + " | ".join(cells_text) + " |"
 
         # 첫 행 후 구분선
         if row_idx == 0:
-            sep = "| " + " | ".join(["---"] * col_count) + " |"
-            lines.append(sep)
+            yield "\n| " + " | ".join(["---"] * col_count) + " |"
 
-    return _with_caption('\n'.join(lines), table)
+    if after:
+        yield after
 
 
 def _with_caption(rendered: str, elem) -> str:
+    before, after = _caption_edges(elem)
+    return before + rendered + after
+
+
+def _caption_edges(elem):
     """캡션이 있으면 side 에 따라 위/아래에 이탤릭 한 줄로 붙인다."""
     caption = getattr(elem, 'caption_text', '')
     if not caption or not caption.strip():
-        return rendered
+        return '', ''
     text = ' '.join(caption.split())
     # 캡션은 모델의 평문이다. 강조 안에서 원문 기호가 새 서식이 되지 않게 한다.
     text = ''.join('\\' + char if char in '\\`*_~' else char for char in text)
@@ -505,8 +565,8 @@ def _with_caption(rendered: str, elem) -> str:
     # LEFT 는 TOP 과, RIGHT 는 BOTTOM 과 같이 취급한다 (Markdown 에 좌우 개념이 없다).
     side = (getattr(elem, 'caption_side', '') or 'BOTTOM').upper()
     if side in ('TOP', 'LEFT'):
-        return f"{line}\n\n{rendered}"
-    return f"{rendered}\n\n{line}"
+        return f"{line}\n\n", ''
+    return '', f"\n\n{line}"
 
 
 def _cell_text(cell: Cell, ctx=None) -> str:

@@ -132,6 +132,8 @@ def probe(corpus, include_additional=False):
             properties = pdf.resolve(resources.get("Properties")) if isinstance(resources, dict) else None
             if isinstance(properties, dict):
                 extractor.properties = {key: pdf.resolve(value) for key, value in properties.items()}
+            # Form XObjects also emit fragments and shift later MCID positions.
+            reader._configure_form_extractor(extractor, pdf, resources, {})
             raw = extractor.extract_page(b"\n".join(reader._page_content_parts(pdf, page)))
             selected = set()
             preserved = set()

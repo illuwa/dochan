@@ -8,7 +8,6 @@ from bisect import bisect_left
 import math
 import re
 from typing import Optional
-from xml.sax.saxutils import escape, quoteattr  # nosemgrep: use-defused-xml (문자열 이스케이프만, XML 파싱은 공용 안전 모듈)
 
 from ..utils import safe_xml as etree
 
@@ -278,10 +277,12 @@ class FormulaExtractor:
 
     def _math_tree(self, record, by_mcid, page):
         """PDF 2.0 MathML namespace StructElem nodes carry token text by MCID."""
+        from xml.sax.saxutils import escape, quoteattr  # nosemgrep: use-defused-xml (문자열 이스케이프만)
+
         count = [0]
         seen = set()
 
-        def serialize(value, inherited, depth):
+        def serialize(value, inherited, depth, parent=None):
             count[0] += 1
             if count[0] > 4096 or depth > 32:
                 raise ValueError("MathML 구조 한도 초과")
@@ -298,7 +299,7 @@ class FormulaExtractor:
                     parts.append(fragment.text)
                 return escape("".join(parts))
             if isinstance(value, list):
-                return "".join(serialize(v, inherited, depth + 1) for v in value)
+                return "".join(serialize(v, inherited, depth + 1, parent) for v in value)
             if not isinstance(value, dict):
                 return ""
             if id(value) in seen:
@@ -308,7 +309,15 @@ class FormulaExtractor:
             if "MCID" in value:
                 return serialize(value["MCID"], inherited, depth + 1)
             ns = self.pdf.resolve(value.get("NS"))
-            if not isinstance(ns, dict) or text_string(ns.get("NS")) != MATHML_NS:
+            namespace = text_string(ns.get("NS")) if isinstance(ns, dict) else ""
+            # PDF 2.0 can wrap an equation number inside MathML mtext.
+            # Only unwrap a label pointing to one marked-content reference.
+            if parent == "mtext" and namespace == "http://iso.org/pdf2/ssn" and value.get("S") == "Lbl":
+                child = self.pdf.resolve(value.get("K"))
+                if (isinstance(child, dict) and child.get("Type") == "MCR"
+                        and type(child.get("MCID")) is int and "Stm" not in child):
+                    return serialize(child, inherited, depth + 1)
+            if namespace != MATHML_NS:
                 raise ValueError("MathML 외부 namespace 자식")
             tag = str(value.get("S", ""))
             if not tag.isalpha() or len(tag) > 32:
@@ -334,7 +343,7 @@ class FormulaExtractor:
                                     else text_string(attr_value))
                             attrs += " " + key + "=" + quoteattr(text)
             text = text_string(value.get("ActualText"))
-            body = escape(text) if text else serialize(value.get("K"), inherited, depth + 1)
+            body = escape(text) if text else serialize(value.get("K"), inherited, depth + 1, tag)
             result = "<" + tag + attrs + ">" + body + "</" + tag + ">"
             if len(result) > MAX_SOURCE_BYTES:
                 raise ValueError("MathML 구조 출력 크기 한도 초과")

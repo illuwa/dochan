@@ -38,6 +38,29 @@ def test_markdown_writer():
     assert fp.getvalue() == markdown.to_markdown(doc)
 
 
+@pytest.mark.parametrize('side', ['TOP', 'BOTTOM', 'LEFT', 'RIGHT'])
+def test_markdown_writes_rows_before_rendering_the_next(side, monkeypatch):
+    from dochan.model.table import Cell, Table
+    fp = io.StringIO()
+    last = Cell([Paragraph([TextRun('끝')])])
+    table = Table(rows=[[Cell([Paragraph([TextRun('가|나')])])], [last, Cell()]],
+                  caption=[Paragraph([TextRun('표 *1*')])], caption_side=side)
+    doc = Document(sections=[Section(elements=[
+        Paragraph([TextRun('앞')]), Table(), table, Paragraph([TextRun('뒤')])
+    ])])
+    expected = markdown.to_markdown(doc)
+    render = markdown._cell_text
+
+    def check(cell, ctx):
+        if cell is last:
+            assert '| 가\\|나 |  |\n| --- | --- |' in fp.getvalue()
+        return render(cell, ctx)
+
+    monkeypatch.setattr(markdown, '_cell_text', check)
+    markdown.write_markdown(doc, fp)
+    assert fp.getvalue() == expected
+
+
 def test_atomic_writer_failure_preserves_target(tmp_path):
     target = tmp_path / 'out.json'
     target.write_text('old')
@@ -50,6 +73,16 @@ def test_atomic_writer_failure_preserves_target(tmp_path):
         _atomic_write_text(str(target), fail)
     assert target.read_text() == 'old'
     assert list(tmp_path.iterdir()) == [target]
+
+
+def test_markdown_empty_table_does_not_leave_a_separator():
+    from dochan.model.table import Table
+
+    parts = [Paragraph([TextRun('앞')]), Table(rows=[[]]), Paragraph([TextRun('뒤')])]
+    doc = Document(sections=[Section(elements=parts)])
+    fp = io.StringIO()
+    markdown.write_markdown(doc, fp)
+    assert fp.getvalue() == '앞\n\n뒤'
 
 
 @pytest.mark.parametrize('native', [False, True])

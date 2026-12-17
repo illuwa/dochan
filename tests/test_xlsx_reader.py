@@ -1706,6 +1706,52 @@ def test_skips_blank_styled_xlsx_cells_before_value_parsing(tmp_path, monkeypatc
     assert calls == ["A1"]
 
 
+@pytest.mark.parametrize('streaming', [False, True])
+@pytest.mark.parametrize('blank,ref', [('C1', 'D1'), ('XFD1', None)])
+def test_implicit_column_follows_blank_cell_with_explicit_address(
+        tmp_path, monkeypatch, streaming, blank, ref):
+    path = tmp_path / 'implicit.xlsx'
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    workbook = (f'<workbook xmlns="{ns}" xmlns:r="http://schemas.openxmlformats.org/'
+                'officeDocument/2006/relationships"><sheets>'
+                '<sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>')
+    sheet = (f'<worksheet xmlns="{ns}"><sheetData><row r="1">'
+             f'<c r="A1"><v>1</v></c><c r="{blank}" s="1"/><c><v>7</v></c>'
+             '</row></sheetData></worksheet>')
+    _write_xlsx(path, workbook, {'xl/worksheets/sheet1.xml': sheet})
+    if streaming:
+        monkeypatch.setattr(xlsx_module, 'MAX_XML_PART_SIZE', 1)
+    doc = XLSXReader().read(str(path))
+    row = doc.find_all('table')[0].rows[0]
+    if ref:
+        assert [cell.text for cell in row] == ['1', '', '', '7']
+        assert row[-1].provenance.cell == ref
+    else:
+        assert len(row) == 1 and row[0].text == '1'
+        assert any('out of bounds' in e for e in doc.errors)
+
+
+@pytest.mark.parametrize('streaming', [False, True])
+def test_dense_sheet_allocates_each_cell_only_once(tmp_path, monkeypatch, streaming):
+    from scripts.probe_stream_output import synthetic_xlsx
+
+    path = tmp_path / 'dense.xlsx'
+    synthetic_xlsx(path, 5)
+    if streaming:
+        monkeypatch.setattr(xlsx_module, 'MAX_XML_PART_SIZE', 1)
+    original = xlsx_module.Cell
+    created = []
+
+    def counted(*args, **kwargs):
+        cell = original(*args, **kwargs)
+        created.append(cell)
+        return cell
+
+    monkeypatch.setattr(xlsx_module, 'Cell', counted)
+    rows = XLSXReader().read(str(path)).find_all('table')[0].rows
+    assert len(created) == sum(map(len, rows)) == 100
+
+
 def test_skips_unreferenced_empty_xlsx_cells_before_child_scanning(tmp_path, monkeypatch):
     import dochan.ooxml.xlsx as xlsx_module
 

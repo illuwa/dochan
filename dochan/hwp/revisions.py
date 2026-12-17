@@ -84,6 +84,11 @@ def _removals(text_result, range_records, changes, mode, errors):
     spans = []
     range_count = 0
     raw_map = text_result['raw_to_text']
+    # 공백 문단 전체 삽입은 범위에 마지막 CR까지 포함할 수 있다.
+    # 일반 문단의 경계 삭제는 이웃 문단 결합이 필요하므로 여기서 추측하지 않는다.
+    blank_paragraph = (text_result.get('terminal_cr') and len(raw_map) > 1
+                       and len(text_result['text']) == len(raw_map) - 1
+                       and not text_result['text'].strip(' '))
     for data in range_records:
         if len(data) % 12:
             problems.add('truncated')
@@ -101,6 +106,8 @@ def _removals(text_result, range_records, changes, mode, errors):
             if not isinstance(change, Change) or change.kind != kind:
                 problems.add('reference')
                 continue
+            if blank_paragraph and kind == 'Insert' and start == 0 and end == len(raw_map):
+                end -= 1
             if start >= end or end >= len(raw_map):
                 problems.add('bounds')
                 continue

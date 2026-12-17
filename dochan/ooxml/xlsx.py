@@ -464,9 +464,12 @@ class XLSXReader(SpreadsheetNumberFormatter):
                 continue
             by_col = {}
             next_col_idx = 0
+            skipped_ref = ""
             for cell_elem in row_elem.findall("s:c", namespaces=_namespaces(row_elem)):
                 explicit_cell_ref = cell_elem.get("r", "")
                 if explicit_cell_ref and self._is_fast_blank_unreferenced_cell(cell_elem, explicit_cell_ref, hyperlinks, comments, merge_refs):
+                    # 뒤 셀의 열 주소가 생략된 경우에만 빈 셀의 좌표가 필요하다.
+                    skipped_ref = explicit_cell_ref
                     continue
                 if explicit_cell_ref:
                     coordinates = self._validated_cell_coordinates(explicit_cell_ref)
@@ -480,9 +483,18 @@ class XLSXReader(SpreadsheetNumberFormatter):
                         )
                         continue
                 else:
+                    if skipped_ref:
+                        previous = self._validated_cell_coordinates(skipped_ref)
+                        if previous is not None and previous[0] == row_idx:
+                            next_col_idx = previous[1] + 1
                     col_idx = next_col_idx
-                cell_ref = explicit_cell_ref or f"{_column_name(col_idx)}{row_idx + 1}"
+                skipped_ref = ""
                 next_col_idx = col_idx + 1
+                if col_idx >= MAX_EXCEL_COLUMNS:
+                    if col_idx == MAX_EXCEL_COLUMNS:
+                        self._errors.append(f"ERR: XLSX implicit column out of bounds: row {row_idx + 1}")
+                    continue
+                cell_ref = explicit_cell_ref or f"{_column_name(col_idx)}{row_idx + 1}"
                 if not explicit_cell_ref and self._is_fast_blank_unreferenced_cell(cell_elem, cell_ref, hyperlinks, comments, merge_refs):
                     continue
                 merge_span = merges.get((row_idx, col_idx))
@@ -570,7 +582,7 @@ class XLSXReader(SpreadsheetNumberFormatter):
         for row_idx in range(max_row + 1):
             by_col = row_maps.get(row_idx, {})
             cells = [
-                by_col.get(col_idx, self._empty_or_merged_cell(merges, row_idx, col_idx))
+                by_col[col_idx] if col_idx in by_col else self._empty_or_merged_cell(merges, row_idx, col_idx)
                 for col_idx in range(max_col + 1)
             ]
             if cells:
@@ -617,6 +629,10 @@ class XLSXReader(SpreadsheetNumberFormatter):
                     else:
                         col_idx = next_col_idx
                     next_col_idx = col_idx + 1
+                    if col_idx >= MAX_EXCEL_COLUMNS:
+                        if col_idx == MAX_EXCEL_COLUMNS:
+                            self._errors.append(f"ERR: XLSX implicit column out of bounds: row {row_index + 1}")
+                        continue
                     cell_children = self._cell_children(cell_elem)
                     if not any(name in cell_children for name in ("v", "f", "is")):
                         continue
@@ -691,7 +707,7 @@ class XLSXReader(SpreadsheetNumberFormatter):
             return Table()
         return Table(
             rows=[
-                [row_map.get(col_idx, Cell()) for col_idx in range(max_col + 1)]
+                [row_map[col_idx] if col_idx in row_map else Cell() for col_idx in range(max_col + 1)]
                 for row_map in rows
             ]
         )

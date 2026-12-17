@@ -13,6 +13,8 @@ MAX_ANNOTATIONS = 256
 MAX_ANNOTATION_TEXT = 65536
 MAX_COMMENT_TEXT_TOTAL = 8 * 1024 * 1024
 MAX_COMMENTS = 4096
+MAX_REMOTE_FIELD = 2048
+MAX_REMOTE_TEXT_TOTAL = 1024 * 1024
 MARKUP_SUBTYPES = {"Text", "FreeText", "Highlight", "Underline", "Squiggly", "StrikeOut",
                    "Caret", "Stamp", "Ink", "Square", "Circle", "Line", "Polygon", "PolyLine",
                    "FileAttachment", "Sound", "Redact"}
@@ -151,6 +153,7 @@ class DestinationResolver:
         self.pdf = pdf
         self.page_numbers = {id(page): number for number, (page, _resources) in enumerate(pages, 1)}
         self.targets = set()
+        self.remote_remaining = MAX_REMOTE_TEXT_TOTAL
         self.names = {}
         if not load_names:
             return
@@ -208,6 +211,39 @@ class DestinationResolver:
             return None
         self.pdf.warnings.append("WARN: PDF 목적지 깊이 한도 초과")
         return None
+
+    def remote_description(self, annot):
+        """GoToR의 목적지는 외부 파일을 열거나 로컬 쪽으로 해석하지 않는다."""
+        action = self.pdf.resolve(annot.get("A"))
+        if not isinstance(action, dict) or str(action.get("S")) != "GoToR" or not self.remote_remaining:
+            return ""
+
+        def field(value):
+            value = self.pdf.resolve(value)
+            if not isinstance(value, (bytes, PDFName)) or len(value) > MAX_REMOTE_FIELD:
+                return ""
+            text = str(value) if isinstance(value, PDFName) else text_string(value)
+            return " ".join(text.replace("\x00", " ").split())
+
+        spec = self.pdf.resolve(action.get("F"))
+        if isinstance(spec, dict):
+            filename = field(spec.get("UF")) or field(spec.get("F"))
+        else:
+            filename = field(spec)
+        if not filename:
+            return ""
+        dest = self.pdf.resolve(action.get("D"))
+        if isinstance(dest, list) and len(dest) >= 2:
+            page = self.pdf.resolve(dest[0])
+            if type(page) is not int or not 0 <= page < 2**31:
+                return ""
+            label = f"page: {page + 1}"
+        else:
+            name = field(dest)
+            if not name:
+                return ""
+            label = f"destination: {name}"
+        return f"Remote PDF: {filename} ({label})"
 
     def annotation_target(self, annot):
         action = self.pdf.resolve(annot.get("A"))

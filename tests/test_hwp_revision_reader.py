@@ -84,6 +84,33 @@ def test_missing_tracked_view_keeps_body_and_reports_original_failure(monkeypatc
     assert any(error.startswith("ERR:") and "ViewText missing" in error for error in reader.errors)
 
 
+@pytest.mark.parametrize("mode,expected", [("original", ""), ("final", " "), ("preserve", " ")])
+def test_revision_covers_inserted_blank_and_paragraph_end(mode, expected):
+    from dochan.hwp.records.para_text import parse_para_text
+    from dochan.hwp.revisions import Change, project_text_result
+
+    errors = []
+    result = project_text_result(
+        parse_para_text(" \r".encode("utf-16-le")), [struct.pack("<III", 0, 2, 0x10000001)],
+        {1: Change("Insert", 1, (), False)}, mode, errors)
+    assert result["text"] == expected
+    assert result["raw_to_text"] == [0, len(expected)]
+    assert not errors
+
+
+@pytest.mark.parametrize("text,end", [(" ", 2), (" \rX", 2), ("x\r", 2), (" \r", 3)])
+def test_revision_does_not_clamp_unsupported_or_invalid_end(text, end):
+    from dochan.hwp.records.para_text import parse_para_text
+    from dochan.hwp.revisions import Change, project_text_result
+
+    errors = []
+    original = parse_para_text(text.encode("utf-16-le"))
+    result = project_text_result(original, [struct.pack("<III", 0, end, 0x10000001)],
+                                 {1: Change("Insert", 1, (), False)}, "original", errors)
+    assert result == original
+    assert any("[bounds]" in e for e in errors)
+
+
 def test_unresolved_nondefault_revision_is_an_error():
     from dochan.hwp.records.para_text import parse_para_text
     from dochan.hwp.revisions import project_text_result

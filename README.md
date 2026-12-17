@@ -12,7 +12,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
     <a href="https://github.com/illuwa/dochan/stargazers"><img src="https://img.shields.io/github/stars/illuwa/dochan?style=social" alt="GitHub Stars"></a>
   </p>
-    <p align="center"><strong>Current stable version: 1.22.1</strong></p>
+    <p align="center"><strong>Current stable version: 1.23.0</strong></p>
 </p>
 
 ---
@@ -29,7 +29,7 @@
 - 공개 OOXML fixture 50개의 고정 SHA-256 corpus와 형식별 회귀 테스트(5,000개 이상)로 지속 검증
 - 한글·Office 변환이 빠르다: 같은 파일·같은 환경에서 HWP 는 pyhwp 보다 9.4배, DOCX·XLSX 는 markitdown 보다 약 5배 빠르다. PDF 는 순수 파이썬 도구(pypdf·pdfminer·pdfplumber)보다 6~12배 빠르지만
   C 엔진(PyMuPDF)보다는 아직 2.3배 느리다(가속 휠 기준) — [Performance](#performance)
-- 꾸준히 갱신한다: 2026-04 첫 배포 이후 PyPI 에 20회 넘게 배포했고, 배포마다 무엇이 바뀌었고 어떤 실물로 확인했는지 [CHANGELOG](CHANGELOG.md)와 `docs/benchmarks/` 에 남긴다
+- 꾸준히 갱신한다: 2026-04 첫 배포 이후 PyPI 에 30회 넘게 배포했고, 배포마다 무엇이 바뀌었고 어떤 실물로 확인했는지 [CHANGELOG](CHANGELOG.md)와 `docs/benchmarks/` 에 남긴다
 
 ```python
 from dochan import Dochan
@@ -61,7 +61,7 @@ print(doc.to_markdown())
 ## Performance
 
 같은 파일을 같은 환경(Apple M5 Pro, Python 3.12, 도구 순서를 바꿔 3회 측정한 중앙값)에서 다른 변환 도구와 함께 쟀다. 배수는 두 도구가 모두 성공한 파일만 합산한 값이다.
-dochan 은 저장소 소스를 `DOCHAN_BUILD_ACCEL=1` 로 빌드한 상태(PDF 내용 스트림·줄 조립, XML 검사, JSON 출력의 선택적 C 확장 포함)다.
+dochan 은 저장소 소스를 `DOCHAN_BUILD_ACCEL=1` 로 빌드한 상태(PDF 내용 스트림·줄 조립, XML 검사, JSON 출력의 선택적 C 확장과 대형 XLS 시트의 Rust 확장 `_xls_sheet_rust` 포함)다.
 
 | 형식(무작위 표본) | 상대 도구 | dochan | 상대 | dochan 속도 |
 |---|---|---:|---:|---|
@@ -77,6 +77,11 @@ dochan 은 저장소 소스를 `DOCHAN_BUILD_ACCEL=1` 로 빌드한 상태(PDF �
 
 2026-11-02 에는 PDF 밖의 모든 형식에 공통으로 걸리는 단계를 줄였다. JSON 출력은 새 C 모듈(들여쓰기 직렬화)로 형식과 무관하게 51~59% 짧아졌고(XLS 720개 35.1 → 12.9초), HWPX 파싱은 약 17%, HWP 파싱은 약 11% 빨라졌다(한가한 장비 교대 3회 중앙값, 공개 코퍼스 14,491건 출력 해시 동일).
 기록은 [속도 4차 통합 재측정](docs/benchmarks/2026-11-02-round4-integration.md)에 있다.
+
+2026-11-04(1.20.0)에는 `_cjson` 이 `str` 하위 클래스(XLS 셀 문자열 등)를 Python 폴백 없이 직접 이스케이프해 스프레드시트 JSON 이 또 약 14~15% 빨라졌다(스프레드시트 247개, 한가한 장비 교대 3회 중앙값: Python 3.12 7.58 → 6.54초, 공개 코퍼스 14,491건 출력 해시 동일, [기록](docs/benchmarks/2026-11-04-json-str-subclass.md)).
+2026-12-02(1.22.0)에는 가속 휠에 대형 XLS 시트(BIFF 64 KiB 이상)의 셀 레코드를 읽는 Rust 확장 `_xls_sheet_rust`(pyo3)가 들어갔다 — 공개 XLS 721개 5회 교대 측정에서 전체 파싱 −17.87%, 대형 27개 −22.27%(출력·진단 721/721 일치, `DOCHAN_XLS_RUST=0` 이나 `DOCHAN_DISABLE_ACCEL=1` 이면 파이썬 파서로 폴백).
+같은 릴리스의 `Document._find_recursive`·`find_all` import 지연 캐시는 표 셀·캡션·머리글/각주마다 일어나던 재귀 호출의 import 비용을 없애 press-pairs HWP 120개를 12회 교대로 재면 변환이 −6.5%(12/12 회 모두 감소, 출력 해시 동일)다.
+기록은 [XLS Rust](docs/benchmarks/2026-11-29-xls-rust.md)·[게시된 휠 측정](docs/benchmarks/2026-12-02-xls-rust-pypi-1.22.0.md)·[import 캐시](docs/benchmarks/2026-12-02-document-find-cache-pypi-1.22.0.md)에 있다.
 
 PDF 는 아직 약점이다. PyMuPDF 는 C 엔진이고(AGPL 이라 가져다 쓸 수 없다) `get_text()` 는 글자만 뽑는 반면, dochan 은 표·제목·링크·각주까지 복원하고 Markdown 을 만든다.
 글꼴·좌표까지 뽑는 `get_text("dict")` 나 표 복원 `find_tables()` 와 비교하면 순위가 바뀐다. **`pip install dochan` 의 순수 Python 휠은 가속이 없어** PDF 가 PyMuPDF 보다
@@ -135,6 +140,12 @@ json_str = doc.to_json()
 # 플레인 텍스트
 text = doc.to_plain_text()
 
+# 큰 표가 있는 문서는 필요한 형식만 파일에 직접 쓰기
+with open("보고서.md", "w", encoding="utf-8") as fp:
+    doc.write_markdown(fp)
+with open("보고서.json", "w", encoding="utf-8") as fp:
+    doc.write_json(fp, indent=2)
+
 # 요소별 접근
 for table in doc.find_all('table'):
     print(f"표: {table.row_count}행 x {table.col_count}열")
@@ -154,6 +165,11 @@ doc = Dochan("암호문서.docx", password="비밀번호")
 # HWP/HWPX 변경 추적: preserve(기본, 모든 텍스트) · final(삭제 제외) · original(삽입 제외)
 doc = Dochan("검토본.hwpx", revision_mode="final")
 ```
+
+1.23.0부터 `write_markdown()`과 `convert -o`는 최상위 표를 한 행씩 쓴다.
+이미 파싱한 문서 모델은 메모리에 유지된다. 파일 객체에 직접 쓰다가 오류가 나면 일부 내용이 남을 수 있다.
+Markdown의 구두점 경계에는 강조 범위를 보존하기 위해 인라인 HTML을 쓸 수 있다.
+[출력 예외와 공개 문서 검증 결과](docs/benchmarks/2026-12-16-output-office-pdf.md)
 
 ### CLI
 
@@ -242,7 +258,7 @@ print(doc.to_markdown())  # 이미지 속 텍스트도 포함
 | 서식 (bold/italic) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 제목 감지 | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | — | ✅ |
 | 스타일 상속 | — | — | ✅ | ✅ | — | ✅ | ✅ | — | — |
-| 수식 | ✅ | ✅ | ✅¹ | ✅¹ | ✅² | ✅ | ✅ | ✅ | ⬜ |
+| 수식 | ✅ | ✅ | ✅¹ | ✅¹ | ✅² | ✅ | ✅ | ✅ | ✅¹² |
 | 공유 수식 | — | — | — | — | ✅ | — | — | ✅ | — |
 | 이미지 참조 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 이미지 대체 텍스트 | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ | — | — |
@@ -251,7 +267,7 @@ print(doc.to_markdown())  # 이미지 속 텍스트도 포함
 | 머리글/바닥글 | ✅ | ✅ | ✅ | — | — | ✅ | — | — | ✅ |
 | 각주/미주 | ✅ | ✅ | ✅ | — | — | ✅ | — | — | ⬜ |
 | 주석/코멘트 | ✅ | ✅ | ✅ | ✅⁹ | ✅⁹ | ✅ | ✅⁹ | ✅ | ✅ |
-| 변경 추적 | ⬜ | ⬜ | ✅ | — | — | ✅ | — | — | — |
+| 변경 추적 | ✅¹⁰ | ✅¹⁰ | ✅ | — | — | ✅ | — | — | — |
 | 컨트롤/스마트 태그 텍스트 | ✅ | ✅ | ✅ | — | — | ✅ | — | — | — |
 | 텍스트박스/도형 텍스트 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 필드 결과 텍스트 | ✅ | ✅ | ✅ | ✅ | — | ✅ | — | — | — |
@@ -263,20 +279,20 @@ print(doc.to_markdown())  # 이미지 속 텍스트도 포함
 | 페이지 번호 provenance | — | — | — | — | — | — | — | — | ✅ |
 | 현대 PDF(1.5+) xref/객체 스트림 | — | — | — | — | — | — | — | — | ✅ |
 | 표준 암호화(RC4/AES, 빈·사용자 암호) | — | — | — | — | — | — | — | — | ✅ |
-| 차트 제목/데이터 | ✅⁷ | ✅ | ⬜ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| 차트 제목/데이터 | ✅⁷ | ✅ | ✅¹¹ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
 | 여러 시트 | — | — | — | — | ✅ | — | — | ✅ | — |
 | sharedStrings | — | — | — | — | ✅ | — | — | ✅ | — |
 | Boolean/error/formula cached value | — | — | — | — | ✅ | — | — | ✅ | — |
 | rich text 문자열 | — | — | — | — | ✅ | — | — | ✅ | — |
 | 날짜/숫자 서식 | — | — | — | — | ✅⁶ | — | — | ✅⁶ | — |
 | 빈 행/열 좌표 보존 | — | — | ✅ | — | ✅ | — | — | ✅ | — |
-| 하이퍼링크 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ⬜ |
+| 하이퍼링크 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅¹³ |
 | 하이퍼링크 URL | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 내부 하이퍼링크 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 내부 북마크 | ✅ | ✅ | ✅ | — | — | ✅ | — | — | ✅ |
 | 암호화 문서 | ✅⁴ | ✅⁸ | ✅⁵ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-✅ 지원 &nbsp; ⬜ 미지원 &nbsp; — 해당 없음 (형식에 그 구조가 없음)
+✅ 검증한 범위에서 지원 &nbsp; ⬜ 부분 지원·검증 부족 또는 미지원 &nbsp; — 해당 없음 (형식에 그 구조가 없음)
 
 ✅ 는 단위 테스트와 실물 문서 검증을 모두 통과한 칸에만 붙인다. 칸마다 검증 표본·수치·남은 한계는
 [`docs/SUPPORT_NOTES.md`](docs/SUPPORT_NOTES.md) 와 `docs/benchmarks/` 에 있다. 주요 범위 제한:
@@ -290,6 +306,13 @@ print(doc.to_markdown())  # 이미지 속 텍스트도 포함
 7. HWP 차트는 GSO OLE 중 `OOXMLChartContents` 캐시를 읽는다. 공개 차트 38/38개가 XML 원문의 계열 값 순서·제목·종류와 일치했고, HWP/HWPX 짝 28/28문서에서 표와 앞뒤 문단 위치가 일치했다. 내장 `Excel.Chart.8` 차트 8참조(5문서)는 독립 BIFF 판독의 시트 셀 값과 8/8 일치한다(분산형은 X·Y 점 단위 대조, 차트 내부 캐시가 시트와 다른 1개는 시트 값을 따른다). 공개 차트 문서 46개 중 OOXML 35개·Excel 5개를 지원하며, 구형 한컴 `Contents` 차트 7문서 33참조는 한컴 공개 차트 명세(개정 1.2)가 있으나 아직 구현하지 않았다. 실물 OLE 33개에는 `OlePres000`이 없고 지정된 HWPX 짝에도 차트 XML이 없어, 요청된 독립 값 검증은 진행할 수 없다.
 8. HWPX 는 열기 암호 문서를 `password=` 로 복호화한다. 지원 범위는 ODF 매니페스트의 AES-256-CBC·PBKDF2-HMAC-SHA1(SHA-256 시작 키)·sha256-1k 검사값 조합뿐이며, 공개 실물은 한컴오피스 한글(Mac)이 만든 1문서(암호화 파트 6/6 검사값 일치)다. 키 유도는 문서당 100만 회, AES 복호화는 문서당 16 MiB 까지이며 이를 넘는 그림은 경고와 함께 생략한다. HWP 와 달리 배포용 HWPX 는 키 도출 방식이 공개되지 않아 복호화하지 않고 암호 필요 오류로 거부한다(공개 보도자료 2문서). 다른 암호 방식은 지원하지 않는 암호화 오류로 거부한다.
 9. PPT 는 Comment10 메모(공개 3문서 8/8개), PPTX 는 구형 `p:cmLst` 메모(목록이 있는 공개 5문서 중 본문 8/8개)를 해당 슬라이드의 `[comment: 작성자: 본문]`으로 낸다. PPTX 최신 스레드 메모(`p188:cmLst`)는 미지원이며 공개 표본도 없다. XLS 는 BIFF8 NOTE·Obj·TxO 메모를 해당 셀에 낸다(독립 원시 대조 32문서 509/509개, 암호화 표본 1문서 1개는 POI 테스트 기대값으로 별도 확인). 빈 PPT·PPTX 메모 본문은 생략하며, 화면 x/y·시각·이니셜은 출력하지 않는다. XLS BIFF5 이하 메모 본문과 손상 표본은 검증 범위 밖이다. [실물 검증](docs/benchmarks/2026-10-04-comment-cells-real-docs.md)에 정답 근거와 제외 표본을 적었다.
+
+10. HWP·HWPX 변경 추적은 문단 안의 삽입·삭제 텍스트를 전체·최종·원본으로 읽는다. 한컴에서 모든 변경을 취소한 저장본과의 일치나 서식 이력은 보장하지 않는다.
+11. DOC는 내장 `Excel.Chart.8` 차트 2개의 제목 유무·계열·범주와 수치 14개를 검증했다. DOC의 MS Graph는 실물 미검증이다.
+12. PDF 수식은 태그의 MathML이 연결된 별행 수식에서 검증했다. 태그 없는 수식은 인식하지 않으며 문장 속 수식은 본문에 둔다.
+13. PDF 본문 링크는 주석 위치와 글자가 맞는 경우에 연결한다. 공개 비교 대상 678개 중 608개를 연결하고 나머지 70개는 목적지를 페이지 끝에 남겼다.
+
+[7개 항목의 실물 대조](docs/benchmarks/2026-12-17-seven-elements.md)에서 PDF 중첩 표는 21개 중 6개를 복원했고 새 각주 3개는 일반 텍스트로 남았다. 두 칸은 부분 지원이다.
 
 > Legacy Office(.doc/.ppt/.xls)도 외부 변환 엔진 없이 native 로 읽습니다. `.doc` 와 `.ppt` 는 Microsoft 공개 명세 [MS-DOC]·[MS-PPT] 에 따라 문서 구조(글자 서식과 스타일, 셀 병합·중첩 표, 각주·주석·머리글/바닥글, 텍스트박스, 슬라이드·노트·마스터 상속, 도형 트리와 읽기 순서 등)를 해석해 DOCX·PPTX 와 같은 형태로 내고, 구조를 해석할 수 없는 문서는 이전의 텍스트 추출 경로로 처리합니다. `.xls` 는 BIFF8 해석을 넓혀 [MS-XLS] 함수 표에 기반한 수식 문자열, rich text, 내부 링크, 그림, 차트를 읽습니다. 세 형식 모두 공용 OfficeArt 파서로 그림과 대체 텍스트를 꺼내고, `.doc`·`.ppt` 에 내장된 OLE 차트(Excel·MS Graph)는 OOXML 차트와 같은 표로, Equation 3.0 수식은 LaTeX 로 바꿉니다. 암호화된 문서는 `.doc`·`.xls` 의 XOR·RC4·RC4 CryptoAPI 와 `.ppt` 의 RC4 CryptoAPI 를 `password=` 로 열 수 있으며, 항목별 지원 범위와 검증 한계는 위 표와 각주에 적었습니다.
 

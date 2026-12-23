@@ -15,6 +15,7 @@ from .cfb import append_recovery_warnings
 
 from .hwp.bin_data import extract_bin_data, link_images_to_bin_data
 from .hwp.charts import resolve_charts
+from .hwp.crypto import HWP5CryptoError, open_legacy_des
 from .hwp.distdoc import decode_distribution_section
 from .hwp.doc_info import DocInfoParser
 from .hwp.header import FileHeader
@@ -366,8 +367,25 @@ class Dochan:
 
             # 암호화/DRM 체크
             if file_header.is_encrypted or file_header.is_drm:
-                self.doc.errors.append("ERR: 암호화/DRM 문서는 직접 파싱할 수 없음")
-                return
+                if (file_header.is_encrypted and not file_header.is_drm
+                        and file_header.encrypt_version == 0):
+                    # 레거시 DES 열기 암호 — DocInfo 조기 검증 후 프록시로 통과.
+                    # HWP 는 형식의 기본 암호가 없어 password=None 이면 빈
+                    # 암호만 시도한다(OOXML 의 VelvetSweatshop 관례와 다름).
+                    passwords = (self._password,) if self._password is not None else ("",)
+                    try:
+                        ole = open_legacy_des(ole, passwords, file_header)
+                    except HWP5CryptoError as exc:
+                        self.doc.errors.append(str(exc))
+                        return
+                    # 문서가 열렸으므로 "전처리 필요" 경고는 더 이상 사실이 아니다.
+                    self.doc.errors = [
+                        error for error in self.doc.errors
+                        if error != 'WARN: 암호화 문서 → 전처리 필요'
+                    ]
+                else:
+                    self.doc.errors.append("ERR: 암호화/DRM 문서는 직접 파싱할 수 없음")
+                    return
 
             # 2. DocInfo
             doc_info_parser = DocInfoParser()
@@ -470,6 +488,9 @@ class Dochan:
                     self.doc.sections.append(section)
                 except BoundedIOError:
                     raise
+                except HWP5CryptoError as exc:
+                    # 암호화 스트림 하나의 CRC 실패 — 그 섹션만 드롭하고 계속한다.
+                    self.doc.errors.append(str(exc))
                 except Exception as e:
                     self.doc.errors.append(f"ERR: 섹션 {section_idx} 파싱 실패: {e}")
             self.doc.errors.extend(section_parser.errors)

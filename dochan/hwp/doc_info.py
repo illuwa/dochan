@@ -167,6 +167,14 @@ class DocInfoParser:
 
     def _parse_doc_properties(self, data: bytes, doc_info: DocInfo):
         """DOCUMENT_PROPERTIES — 섹션 수 등"""
+        # 레거시 DES 암호 문서의 문서 속성 레코드는 표 14 앞에 256바이트
+        # 난수 채움을 둔다 — 공개 표본 password-12345.hwp 에서 282 =
+        # 256(채움) + 26(표 14) 로 관찰했고, 채움은 배포용 문서의 난수
+        # 배열과 같은 MSVC rand 계열 출력이다(파일 안에 저장되지 않으며
+        # 파싱에 쓰이지 않는다). 평문 코퍼스 5,699건의 레코드 0은 모두
+        # 26바이트 이하라 이 분기는 암호 문서에서만 탄다.
+        if len(data) > 256:
+            data = data[256:]
         if len(data) >= 2:
             doc_info.section_count = struct.unpack_from("<H", data, 0)[0]
 

@@ -105,8 +105,13 @@ def test_cli_password_input_failure_is_bounded(tmp_path, monkeypatch, capsys, li
     assert '암호' in capsys.readouterr().err
 
 
-@pytest.mark.parametrize('password', [None, 'known-password'])
-def test_hwp_password_is_explicitly_unsupported(tmp_path, monkeypatch, password):
+@pytest.mark.parametrize('encrypt_version,password', [
+    (4, None),
+    (0, None),
+    (0, 'known-password'),
+])
+def test_hwp_encrypted_versions_route(tmp_path, monkeypatch, encrypt_version, password):
+    """EncryptVersion 4 는 직접 파싱 거부, 0 은 레거시 DES 로 라우팅된다."""
     import struct
     from test_reader_magic_byte_fallback import FakeHwpOle, _file_header_bytes
 
@@ -114,15 +119,24 @@ def test_hwp_password_is_explicitly_unsupported(tmp_path, monkeypatch, password)
         def openstream(self, name):
             if name == 'FileHeader':
                 header = bytearray(_file_header_bytes())
-                struct.pack_into('<I', header, 36, 2)
+                struct.pack_into('<I', header, 36, 2)  # 암호화(props 비트 1)
+                struct.pack_into('<I', header, 44, encrypt_version)
                 return io.BytesIO(header)
+            if name == 'DocInfo' and encrypt_version == 0:
+                # 정렬 16바이트 + 오답 푸터(magic + LE crc32) → 오답 확정.
+                return io.BytesIO(b'\x00' * 8 + struct.pack('>I', 0x38A4CE59)
+                                  + b'\x01\x02\x03\x04')
             raise AssertionError('Encrypted body must not be parsed')
 
     path = tmp_path / 'protected.hwp'
     path.write_bytes(b'\xd0\xcf\x11\xe0synthetic')
     monkeypatch.setattr('dochan.reader.cfb.OleFileIO', EncryptedHwp)
     reader = Dochan(str(path), password=password)
-    assert any(e.startswith('ERR: 암호화/DRM') for e in reader.errors)
+    if encrypt_version == 0:
+        assert any(e.startswith('ERR: 암호화된 HWP 문서 — 열기 암호가 맞지 않음')
+                   for e in reader.errors)
+    else:
+        assert any(e.startswith('ERR: 암호화/DRM') for e in reader.errors)
     assert reader.to_plain_text() == ''
     assert 'known-password' not in repr(reader.errors)
 

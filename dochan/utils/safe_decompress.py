@@ -77,8 +77,14 @@ def _inflate(data: bytes, max_size: int, trailer_validator, wbits: int) -> bytes
                         trailer_validator(trailing, checksum, total)
                     elif len(trailing) == 8:
                         _validate_hwp_trailer(trailing, checksum, total)
-                    elif trailing.strip(b"\x00"):
+                    elif not trailing.strip(b"\x00"):
                         # 복호화한 배포용 스트림의 0x00 AES 패딩은 허용한다.
+                        pass
+                    elif len(trailing) > 8 and not trailing[8:].strip(b"\x00"):
+                        # HWP 열기 암호(DES) 스트림은 블록 경계까지 0x00 으로
+                        # 패딩한다 — CRC32/ISIZE 꼬리 뒤의 패딩은 허용한다.
+                        _validate_hwp_trailer(trailing[:8], checksum, total)
+                    else:
                         raise ValueError("Invalid compressed stream: trailing data")
                     return b''.join(chunks)
                 if not pending and len(chunk) < output_limit:

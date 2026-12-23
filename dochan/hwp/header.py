@@ -26,6 +26,9 @@ class FileHeader:
     is_track_change: bool = False   # bit 14
     is_kogl: bool = False           # bit 15
     has_video: bool = False         # bit 16
+    # DWORD@44 — 명세: 0 None / 1 한글2.5 이하 / 2 3.0 Enhanced / 3 3.0 Old /
+    # 4 한글7.0 이후. 관찰: 암호 비트가 켜진 공개 표본은 0 이고 레거시 DES 다.
+    encrypt_version: int = 0
 
     @classmethod
     def parse(cls, data: bytes) -> 'FileHeader':
@@ -55,6 +58,7 @@ class FileHeader:
         h.is_track_change  = bool(props & (1 << 14))
         h.is_kogl          = bool(props & (1 << 15))
         h.has_video        = bool(props & (1 << 16))
+        h.encrypt_version  = struct.unpack_from("<I", data, 44)[0]
         return h
 
     @property

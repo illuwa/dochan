@@ -1,7 +1,7 @@
 """벡터 괘선으로 PDF 표와 셀 안의 독립 중첩 표를 복원한다."""
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isclose
 import os
 import re
@@ -12,7 +12,7 @@ from ..model.table import Cell, Table
 from . import content as _table_content, layout as _table_layout
 from .content import Fragment, assemble_lines, writing_direction
 from .layout import merge_lines
-from .paths import Segment
+from .paths import MAX_SEGMENTS, Segment
 from .connected_tables import SplitBudget, split_connected
 
 MAX_PAGE_CELLS = 50_000
@@ -439,8 +439,8 @@ def _empty_form(xs, ys, cells):
     return len(xs) >= 3 and len(ys) >= 3 and cells >= 6
 
 
-def _short_dash_runs(segments, tolerance):
-    """일정 길이와 두 번 이상 반복되는 양의 간격이 있는 stroke만 보강한다."""
+def _short_dash_runs(segments, tolerance, *, minimum=3, precision=1e-7):
+    """같은 길이와 양의 간격이 반복되는 짧은 stroke를 모은다."""
     axes = defaultdict(set)
     for segment in segments or ():
         if segment.x0 == segment.x1:
@@ -456,18 +456,204 @@ def _short_dash_runs(segments, tolerance):
         for lo, hi in sorted(parts):
             next_gap = lo - run[-1][1] if run else None
             equal = (run and 0 < next_gap <= tolerance
-                     and isclose(hi - lo, run[0][1] - run[0][0], abs_tol=1e-7)
-                     and (gap is None or isclose(next_gap, gap, abs_tol=1e-7)))
+                     and isclose(hi - lo, run[0][1] - run[0][0], abs_tol=precision)
+                     and (gap is None or isclose(next_gap, gap, abs_tol=precision)))
             if not equal:
-                if len(run) >= 3:
+                if len(run) >= minimum:
                     result[axis][coord].append((run[0][0], run[-1][1]))
                 run, gap = [], None
             if run:
                 gap = next_gap
             run.append((lo, hi))
-        if len(run) >= 3:
+        if len(run) >= minimum:
             result[axis][coord].append((run[0][0], run[-1][1]))
     return result
+
+
+def _dotted_lines(short_segments, tolerance):
+    """새 축은 긴 점선만 허용하고 소수 셋째 자리의 좌표 반올림을 고려한다."""
+    runs = _short_dash_runs(short_segments, tolerance, minimum=8, precision=.002)
+    for axis, coords in runs.items():
+        for coord, spans in coords.items():
+            for lo, hi in spans:
+                yield axis == 'v', (coord, lo, hi)
+
+
+def _flow_connectors(nested, fragments, verticals, tolerance):
+    """같은 높이의 열 사이마다 화살표가 하나씩 있을 때 그 칸의 위아래만 잇는다."""
+    rows = defaultdict(list)
+    for box, xs, h in nested:
+        if len(xs) == 2 and len(h) >= 3 and all(
+                abs(lo - box[0]) <= tolerance and abs(hi - box[2]) <= tolerance for _, lo, hi in h):
+            rows[tuple(y for y, _, _ in h)].append(box)
+    if not rows or len(nested) * (len(fragments) + len(verticals)) > MAX_INTERSECTION_CHECKS:
+        return
+    for levels, boxes in rows.items():
+        if len(boxes) < 3:
+            continue
+        bottom, top = levels[0], levels[-1]
+        boxes.sort()
+        links = []
+        for a, b in zip(boxes, boxes[1:]):
+            left, right = a[2], b[0]
+            if (right - left <= tolerance or any(left + tolerance < x < right - tolerance
+                    and lo < top and hi > bottom for x, lo, hi in verticals)):
+                break
+            gap = [f for f in fragments if f.text.strip()
+                   and _inside_point(_reference_point(f), left, bottom, right, top)]
+            if len(gap) != 1 or gap[0].text.strip() != '→':
+                break
+            x, y = _reference_point(gap[0])
+            if (abs(x - (left + right) / 2) > tolerance or abs(y - (bottom + top) / 2) > gap[0].size
+                    or gap[0].width > right - left):
+                break
+            links.extend([(False, (bottom, left, right)), (False, (top, left, right))])
+        else:
+            yield from links
+
+
+def _inside_point(point, left, bottom, right, top):
+    return left < point[0] < right and bottom < point[1] < top
+
+
+def _dotted_frame(box, boxes, hs, vs, fragments, tolerance, divider=None):
+    """한 셀 안의 상자 또는 짧은 표제 상자와 설명을 함께 감싸는 외곽선."""
+    left, bottom, right, top = box
+
+    def clear(lines, a, b, c, d):
+        return not any(a - tolerance <= z <= c + tolerance and hi >= b - tolerance and lo <= d + tolerance
+                       and (lo <= b + tolerance or hi >= d - tolerance
+                            or z <= a + tolerance or z >= c - tolerance)
+                       for z, lo, hi in lines)
+
+    if not (clear(hs, bottom, left, top, right) and clear(vs, left, bottom, right, top)):
+        return False
+    inside = [b for b in boxes if _inside(b, box)]
+    if divider is not None:
+        # 제목 행 아래에 독립 격자가 통째로 들어가는 경우만 채택한다.
+        if (len(inside) != 1 or not bottom + tolerance < divider < top - tolerance
+                or inside[0][3] >= divider - tolerance
+                or any(bottom < y < top and y >= divider - tolerance and lo < right and hi > left
+                       for y, lo, hi in hs)
+                or any(left < x < right and hi >= divider - tolerance and lo < top for x, lo, hi in vs)):
+            return False
+        return any(_inside_point(_reference_point(f), left, divider, right, top) and f.text.strip()
+                   for f in fragments)
+    if not inside:
+        return any(_inside(box, b) for b in boxes)
+    if any(b[2] - b[0] >= (right - left) / 2 for b in inside):
+        return False
+    # 표제 상자만 있고 설명 글이 없으면 독립된 상자들로 유지한다.
+    max_x = max(b[2] for b in inside)
+    return any(_inside_point(_reference_point(f), max_x, bottom, right, top) and f.text.strip()
+               for f in fragments)
+
+
+def _align_list_markers(fragments, frames):
+    """점선 상자 안에서 글머리표와 본문 사이에 올려 찍은 원 숫자를 같은 줄에 둔다."""
+    if not frames:
+        return fragments
+    aligned = list(fragments)
+    for i in range(1, len(fragments) - 1):
+        mark = fragments[i]
+        if not re.fullmatch('[①-⑳❶-❿➀-➓]', mark.text) or mark.note_ref or mark.link_spans:
+            continue
+        prev, following = fragments[i - 1], fragments[i + 1]
+        if (prev.text not in ('·', '•') or not following.text.strip()
+                or prev.order + 1 != mark.order or mark.order + 1 != following.order
+                or abs(prev.y - following.y) > .1 or abs(prev.size - following.size) > .1
+                or not .5 * prev.size <= mark.size <= .8 * prev.size
+                or not .2 * prev.size <= mark.y - prev.y <= .5 * prev.size
+                or not 0 <= mark.x - prev.x - prev.width <= prev.size
+                or abs(following.x - mark.x - mark.width) > mark.size * .5):
+            continue
+        run = prev, mark, following
+        if (all(writing_direction(f) == "ltr" for f in run)
+                and any(all(_inside_point(_reference_point(f), *box) for f in run) for box in frames)):
+            aligned[i] = replace(mark, y=prev.y)
+    return aligned
+
+
+def _nested_segments(segments, short_segments, fragments, tolerance):
+    """포함 관계가 확인되는 격자에 반복 점선과 화살표 칸을 보강한다."""
+    if len(segments) < 4 or len(segments) + len(short_segments or ()) > MAX_SEGMENTS:
+        return None
+    dotted = list(_dotted_lines(short_segments, tolerance)) if short_segments and len(short_segments) >= 8 else []
+    # 한 쪽에 외곽선 4개와 2행 이상의 독립 열 3개가 있어야 한다.
+    flow = len(segments) >= 4 + 3 * 5 and sum(f.text == '→' for f in fragments) >= 2
+    if not (dotted or flow) or len(dotted) > MAX_COMPONENT_LINES:
+        return None
+    if not all(isinstance(f.text, str) for f in fragments):
+        return None
+    hs, vs = [], []
+    for s in segments:
+        if abs(s.y1 - s.y0) <= tolerance:
+            hs.append(((s.y0 + s.y1) / 2, s.x0, s.x1))
+        elif abs(s.x1 - s.x0) <= tolerance:
+            vs.append(((s.x0 + s.x1) / 2, s.y0, s.y1))
+    groups = _components(_snap_runs(hs, tolerance), _snap_runs(vs, tolerance), tolerance)
+    if not groups:
+        return None
+    grids = []
+    for h, v in groups:
+        if len(h) >= 2 and len(v) >= 2:
+            xs = sorted({line[0] for line in v})
+            _extend_to_rule_extents(xs, h, tolerance)
+            grids.append(((xs[0], h[0][0], xs[-1], h[-1][0]), xs, h))
+    if not grids or len(grids) > MAX_PAGE_COMPONENTS:
+        return None
+    # 점선끼리만 닫힌 사각형을 만들거나 이미 중첩된 실선 표 안의 구획을
+    # 나누는 경우만 허용한다. 단독 표나 밑줄에는 새 축을 만들지 않는다.
+    def encloses(outer, inner):
+        return (outer[0] + tolerance < inner[0] and outer[1] + tolerance < inner[1]
+                and outer[2] - tolerance > inner[2] and outer[3] - tolerance > inner[3])
+
+    boxes = [box for box, _, _ in grids]
+    nested = [g for g in grids if any(encloses(other, g[0]) for other in boxes)]
+    dots = [sorted(line for v, line in dotted if v == axis) for axis in (False, True)]
+    groups = _components(*dots, tolerance)
+    if groups is None or (len(segments) + len(boxes) + len(fragments)) * len(dotted) > MAX_INTERSECTION_CHECKS:
+        return None
+    additions = set(_flow_connectors(nested, fragments, vs, tolerance)) if flow else set()
+    frames = []
+    for h, v in groups:
+        if len(h) in (2, 3) and len(v) == 2:
+            left, bottom, right, top = v[0][0], h[0][0], v[1][0], h[-1][0]
+            box = left, bottom, right, top
+            divider = h[1][0] if len(h) == 3 else None
+            if (right - left >= 30 and top - bottom >= 12
+                    and all(abs(lo - left) <= tolerance and abs(hi - right) <= tolerance for _, lo, hi in h)
+                    and all(abs(lo - bottom) <= tolerance and abs(hi - top) <= tolerance for _, lo, hi in v)
+                    and _dotted_frame(box, boxes, hs, vs, fragments, tolerance, divider)):
+                if any(_inside(box, b) for b in boxes):
+                    frames.append(box)
+                additions.update((False, line) for line in h)
+                additions.update((True, line) for line in v)
+            continue
+        if not h or len(v) > 1:
+            continue
+        for (left, bottom, right, top), xs, solid_h in nested:
+            if len(xs) < 3 or not all(bottom + tolerance < y < top - tolerance and abs(hi - right) <= tolerance
+                       and all(abs(y - sy) > tolerance for sy, _, _ in solid_h)
+                       for y, _, hi in h):
+                continue
+            if not v and abs(h[0][1] - left) <= tolerance:
+                additions.add((False, h[0]))
+            elif len(v) == 1 and len(h) >= 2:
+                # 아래쪽 세부 행의 첫 열은 세로로 병합되고 그 위 제목은
+                # 두 열에 걸친다. 꺾이는 지점에서만 윗행의 경계를 닫는다.
+                x, lo, hi = v[0]
+                if (left + tolerance < x < xs[1] - tolerance and abs(lo - bottom) <= tolerance
+                        and abs(hi - h[-1][0]) <= tolerance and all(abs(a - x) <= tolerance for _, a, _ in h)
+                        and not any(bottom + tolerance < y < hi for y, _, _ in solid_h)):
+                    additions.add((True, v[0]))
+                    additions.update((False, line) for line in h[:-1])
+                    additions.add((False, (h[-1][0], left, right)))
+    if not additions:
+        return None
+    extra = [Segment(z, lo, z, hi) if vertical else Segment(lo, z, hi, z)
+             for vertical, (z, lo, hi) in sorted(additions)]
+    return list(segments) + extra, _align_list_markers(fragments, frames)
 
 
 def _supplement_rules(horizontal, vertical, xs, ys, dash_runs):
@@ -691,6 +877,20 @@ def build_tables(segments: List[Segment], fragments: List[Fragment], tolerance: 
                  budget: Optional[TableBudget] = None,
                  short_segments: Optional[List[Segment]] = None) -> List[TableCandidate]:
     """Restore a page; unsupported native inputs replay without partial state."""
+    enriched = _nested_segments(segments, short_segments, fragments, tolerance)
+    if enriched is not None:
+        # 보강한 격자가 검사·셀 예산을 초과하면 기존 표와 예산을 온전히 유지한다.
+        pending = TableBudget(budget.remaining) if budget is not None else None
+        diagnostics = []
+        result = _build_page(*enriched, tolerance, page_number, diagnostics, pending, short_segments)
+        if not diagnostics:
+            if budget is not None:
+                budget.remaining = pending.remaining
+            return result
+    return _build_page(segments, fragments, tolerance, page_number, warnings, budget, short_segments)
+
+
+def _build_page(segments, fragments, tolerance, page_number, warnings, budget, short_segments):
     native_error = False
     if (_c_build_tables is not None
             and _table_content.assemble_lines is _TABLE_CALLBACKS['assemble_lines']

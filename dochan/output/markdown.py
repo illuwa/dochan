@@ -259,6 +259,11 @@ def _runs_to_md(runs: list, ctx=None) -> str:
     return _inline_runs(_markdown_runs(runs))
 
 
+def _markdown_link(run):
+    # PDF의 각주 번호에 걸린 페이지 링크로 [^n]을 감싸면 참조 구문이 깨진다.
+    return '' if getattr(run, 'note_ref', 0) or run.equation is not None else getattr(run, 'link', '')
+
+
 def _inline_runs(runs, in_label=False):
     parts = []
     emphasis = []
@@ -266,12 +271,11 @@ def _inline_runs(runs, in_label=False):
     total = len(runs)
     while index < total:
         run = runs[index]
-        link = getattr(run, 'link', '')
-        if link and not in_label and run.equation is None:
+        link = _markdown_link(run)
+        if link and not in_label:
             end = index
             group = []
-            while (end < total and runs[end].equation is None
-                   and getattr(runs[end], 'link', '') == link):
+            while end < total and _markdown_link(runs[end]) == link:
                 group.append(runs[end])
                 end += 1
             # 링크의 대괄호 바깥 글자는 라벨 안 강조 경계에 영향을 주지 않는다.
@@ -623,12 +627,11 @@ def _runs_to_cell_text(runs: list) -> str:
                 parts.append('$' + latex + '$')  # _cell_text 가 문단 전체를 한 번 이스케이프한다
             index += 1
             continue
-        link = getattr(run, 'link', '')
+        link = _markdown_link(run)
         if link:
             end = index
             inner = []
-            while (end < total and runs[end].equation is None
-                   and getattr(runs[end], 'link', '') == link):
+            while end < total and _markdown_link(runs[end]) == link:
                 inner.append(runs[end].text)
                 end += 1
             joined = ''.join(inner)

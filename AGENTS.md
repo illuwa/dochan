@@ -45,6 +45,8 @@ python -m pytest tests/test_pdf_reader.py -q   # 단일 파일
   규칙·상수 조정에 쓰지 않은 보류 검증용 묶음은 `corpus/press-pairs-holdout/`(같은 수집기 `--pages 31-45`, 217건)과 `corpus/press-pairs-holdout2/`(`--pages 46-60`, 232건), `corpus/press-pairs-holdout3/`(`--pages 61-75`, 233건)이다
   (2026-10-04, 서로·`press-pairs` 와 겹치지 않음). 새 휴리스틱은 `press-pairs` 로 정하고 보류 묶음에서는 한 번만 잰다. 한 규칙을 평가한 묶음은 그 규칙의 다음 평가에 다시 쓰지 않는다.
   `corpus/press-pairs-holdout4/`(PDF 217건, HWPX 짝 200건, 보류 3과 1건 중복)는 2026-12-17 PDF 중첩 표·각주·링크 평가에 사용했다.
+  `corpus/press-pairs-holdout5/`(목록 92~99쪽, PDF 86건, HWPX 짝 78건)는 2026-12-17 PDF 중첩 표·각주·미주 평가에 사용했다.
+  `corpus/press-pairs-pdf-extra/`의 8쌍은 개발 자료다. [후속 대조](docs/benchmarks/2026-12-17-pdf-nested-notes.md) 참조.
 - 칸별 실물 검증 기록은 `docs/benchmarks/` 에 남긴다(표본 파일·정답 근거·기대·실제·판정).
 
 ## 라이선스 원칙

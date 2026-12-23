@@ -37,6 +37,88 @@ def test_endnote_cross_page_definition_uses_existing_model():
                for line in drafts[0].groups[0] for run in line.runs)
 
 
+def test_bare_endnote_numbers_require_a_complete_sequence():
+    def make(second):
+        return [draft(1, [fragment("Body", 40, 500, 12, 0), fragment("1", 64, 503, 8, 1),
+                          fragment("Text", 40, 475, 12, 2), fragment("2", 64, 478, 8, 3)]),
+                draft(2, [fragment("Endnotes", 40, 700, 12, 0),
+                          fragment("1 First definition", 40, 650, 9, 1),
+                          fragment("continued", 40, 639, 9, 2),
+                          fragment(second, 40, 620, 9, 3)])]
+    for invalid in ("1 Duplicate", "3 Missing", "2. Mixed", "Another line"):
+        rejected = make(invalid)
+        drops = {}
+        assert detect_endnotes(rejected, drops) == 1
+        assert not drops and not any(d.notes for d in rejected)
+    data = make("2 Second definition")
+    assert detect_endnotes(data, {}, 9) == 11
+    assert [n.text for n in data[1].notes] == ["First definition\ncontinued", "Second definition"]
+
+
+def test_repeated_and_comma_separated_superscripts_share_one_endnote_definition():
+    def make(title="Endnotes", comma_y=478):
+        return [draft(1, [fragment("Body", 40, 500, 12, 0), fragment("1", 64, 503, 8, 1),
+                          fragment("Text", 40, 475, 12, 2), fragment("1", 64, 478, 8, 3),
+                          fragment(",", 68, comma_y, 8, 4), fragment("2", 72, 478, 8, 5),
+                          fragment(",", 76, 478, 8, 6), fragment("3", 80, 478, 8, 7)]),
+                draft(2, [fragment(title, 40, 700, 14, 0),
+                          fragment("1 One", 40, 650, 9, 1), fragment("2 Two", 40, 635, 9, 2),
+                          fragment("3 Three", 40, 620, 9, 3)])]
+    for invalid in (make("Notes"), make(comma_y=475)):
+        assert detect_endnotes(invalid, {}, 7) == 7
+        assert not any(d.notes for d in invalid)
+    repeated = make()
+    repeated[0].note_markers.append((1, "1"))
+    assert detect_endnotes(repeated, {}) == 1
+    data = make()
+    assert detect_endnotes(data, {}, 7) == 10
+    assert [n.text for n in data[1].notes] == ["One", "Two", "Three"]
+    refs = [r[4] for line in data[0].groups[0] for r in line.runs if len(r) > 4]
+    assert refs == [7, 7, 8, 9]
+
+
+def test_indented_notes_before_bibliography_leave_both_separators_and_sources():
+    def make(book_x=172.5, continuation=40, rise=5.2):
+        parts = [fragment("Text.", 40, 500, 12), fragment("1", 71, 500 + rise, 8),
+                 fragment("More.", 78, 500, 12), fragment("2", 109, 500 + rise, 8),
+                 fragment("End", 116, 500, 12), fragment("[break]", 40, 470),
+                 fragment("Notes", 190, 450), fragment("1. First", 70, 420),
+                 fragment("continued", continuation, 406), fragment("2. Second", 70, 386),
+                 fragment("last", 40, 372), fragment("[break]", 40, 340),
+                 fragment("Bibliography", book_x, 320), fragment("Source", 40, 290)]
+        for order, part in enumerate(parts):
+            part.order = order
+        return [draft(1, parts)]
+    for invalid in (make(40), make(51), make(rise=0)):
+        drops = {}
+        assert detect_endnotes(invalid, drops) == 1
+        assert not drops and not invalid[0].notes
+    drops = {}
+    data = make(book_x=172.5)
+    assert detect_endnotes(data, drops) == 3
+    assert [n.text for n in data[0].notes] == ["First\ncontinued", "Second\nlast"]
+    lines = data[0].groups[0]
+    assert [line.text for line in lines[1:] if id(line) not in drops[1]] == [
+        "[break]", "[break]", "Bibliography", "Source"]
+
+
+def test_endnote_column_with_separate_punctuation_stops_before_colophon():
+    def make(colophon_y):
+        return [draft(1, [fragment("Body", 40, 500, 12, 0), fragment("1", 64, 503, 8, 1),
+                          fragment("Text", 40, 475, 12, 2), fragment("2", 64, 478, 8, 3)]),
+                draft(2, [fragment("Endnotes", 40, 700, 20, 0),
+                          fragment("1", 40, 650, 10, 1), fragment("First", 55, 650, 10, 2),
+                          fragment("2", 40, 634, 10, 3), fragment(".", 45, 634, 10, 4),
+                          fragment("Second", 55, 634, 10, 5), fragment("continued", 55, 618, 10, 6),
+                          fragment("Publisher", 70, colophon_y, 10, 7)])]
+    assert detect_endnotes(make(600), {}) == 1
+    data = make(460)
+    drops = {}
+    assert detect_endnotes(data, drops) == 3
+    assert [n.text for n in data[1].notes] == ["First", "Second\ncontinued"]
+    assert id(data[1].groups[0][-1]) not in drops[2]
+
+
 def test_endnote_requires_explicit_section_and_unambiguous_superscript():
     for title in ("References", "Ordinary chapter"):
         drafts = pages(title)

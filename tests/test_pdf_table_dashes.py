@@ -2,6 +2,122 @@
 from dochan.pdf.content import ContentTextExtractor
 from dochan.pdf.reader import PDFReader
 from test_pdf_structure import _build_pdf, _minimal_objects
+from test_pdf_tables import _boxed_grid, _frag
+from dochan.model.table import Table
+from dochan.pdf.paths import Segment
+from dochan.pdf.tables import TableBudget, build_tables
+
+
+def _dots(start, end, coord, vertical=False):
+    # PDF stores rounded endpoints, sometimes painting a shared edge twice.
+    result = []
+    for n in range(int((end - start) / .8394)):
+        a = round(start + .8394 * n, 3)
+        b = round(start + .8394 * n + .3597, 3)
+        result.append(Segment(coord, a, coord, b) if vertical else Segment(a, coord, b, coord))
+    return result
+
+
+def test_dotted_frame_inside_cell_preserves_sibling_text_and_budget():
+    frame = (_dots(10, 90, 20) + _dots(10, 90, 60)
+             + _dots(20, 60, 10, True) + _dots(20, 60, 90, True))
+    solid = _boxed_grid(0, 0, 100, 90)
+    frags = [_frag('above', 20, 74), _frag('inside', 20, 38, 1), _frag('below', 20, 5, 2)]
+    for strokes in (frame[:-10], frame[:50], frame[1::3]):
+        plain, = build_tables(solid, frags, short_segments=strokes)
+        assert not any(isinstance(b, Table) for b in plain.table.rows[0][0].paragraphs)
+    budget = TableBudget(2)
+    outer, = build_tables(solid, frags, short_segments=frame * 2, budget=budget)
+    before, child, after = outer.table.rows[0][0].paragraphs
+    assert (before.text, child.rows[0][0].text, after.text) == ('above', 'inside', 'below')
+    assert outer.fragment_orders == {0, 1, 2} and budget.remaining == 0
+
+
+def test_dotted_child_keeps_raised_enclosed_number_between_bullet_and_text():
+    frame = (_dots(10, 90, 20) + _dots(10, 90, 60)
+             + _dots(20, 60, 10, True) + _dots(20, 60, 90, True))
+    solid = _boxed_grid(0, 0, 100, 90)
+    marker = _frag('➋', 27, 42.4, 1, 6)
+    marker.size = 6.4
+    frags = [_frag('·', 20, 38, width=2), marker, _frag('항목', 33, 38, 2)]
+    outer, = build_tables(solid, frags, short_segments=frame)
+    child, = outer.table.rows[0][0].paragraphs
+    assert ''.join(child.rows[0][0].text.split()) == '·➋항목'
+    assert marker.y == 42.4
+
+
+def test_dotted_outer_frame_keeps_closed_labels_with_their_body_text():
+    frame = (_dots(0, 180, 0) + _dots(0, 180, 120)
+             + _dots(0, 120, 0, True) + _dots(0, 120, 180, True))
+    solid = _boxed_grid(8, 80, 50, 102) + _boxed_grid(8, 30, 50, 52)
+    frags = [_frag('A', 14, 86), _frag('first', 56, 70, 1),
+             _frag('B', 14, 36, 2), _frag('second', 56, 20, 3)]
+    assert build_tables(solid, frags, short_segments=frame[:-30]) == build_tables(solid, frags)
+    outer, = build_tables(solid, frags, short_segments=frame)
+    a, first, b, second = outer.table.rows[0][0].paragraphs
+    assert [a.rows[0][0].text, first.text, b.rows[0][0].text, second.text] == ['A', 'first', 'B', 'second']
+    assert outer.fragment_orders == {0, 1, 2, 3}
+
+
+def test_two_row_dotted_frame_requires_separate_title_above_inner_grid():
+    frame = (_dots(0, 180, 0) + _dots(0, 180, 120)
+             + _dots(0, 120, 0, True) + _dots(0, 120, 180, True))
+    grid = _boxed_grid(10, 10, 170, 85, cols=3, rows=3)
+    frags = [_frag('title', 15, 104), _frag('a', 20, 67, 1), _frag('b', 80, 42, 2)]
+    for divider, text in [(65, frags), (95, frags[1:])]:
+        assert build_tables(grid, text, short_segments=frame + _dots(0, 180, divider)) == build_tables(grid, text)
+    parent, = build_tables(grid, frags, short_segments=frame + _dots(0, 180, 95))
+    assert parent.table.rows[0][0].text == 'title'
+    child, = parent.table.rows[1][0].paragraphs
+    assert (child.row_count, child.col_count) == (3, 3)
+    assert child.rows[0][0].text == 'a' and child.rows[1][1].text == 'b'
+    assert parent.fragment_orders == {0, 1, 2}
+
+
+def test_nested_dotted_rows_and_partial_column_preserve_spans():
+    solid = _boxed_grid(0, 0, 140, 130) + _boxed_grid(10, 10, 130, 110, cols=3)
+    solid.append(Segment(10, 85, 130, 85))
+    dots = _dots(30, 130, 60) + _dots(30, 130, 35) + _dots(10, 60, 30, True)
+    frags = [_frag(str(n), x, y, n) for n, (x, y) in enumerate(
+        [(20, 94), (60, 94), (20, 69), (60, 69), (32, 45), (60, 45), (32, 18), (60, 18)])]
+    outer, = build_tables(solid, frags, short_segments=dots)
+    child, = outer.table.rows[0][0].paragraphs
+    assert (child.row_count, child.col_count) == (4, 4)
+    assert child.rows[0][0].col_span == child.rows[1][0].col_span == 2
+    assert child.rows[2][0].row_span == 2
+    assert [child.rows[r][1].text for r in (2, 3)] == ['4', '6']
+    assert outer.fragment_orders == set(range(8))
+
+
+def test_dotted_full_inner_row_only_splits_an_already_nested_grid():
+    grid = _boxed_grid(10, 10, 130, 100, cols=3, rows=2)
+    dots = _dots(10, 130, 32)
+    frags = [_frag('A', 22, 40), _frag('B', 22, 18, 1)]
+    standalone, = build_tables(grid, frags, short_segments=dots)
+    assert standalone.table.row_count == 2
+    outer, = build_tables(grid + _boxed_grid(0, 0, 140, 120), frags, short_segments=dots)
+    child, = outer.table.rows[0][0].paragraphs
+    assert child.row_count == 3
+    assert [r[0].text for r in child.rows] == ['', 'A', 'B']
+
+
+def test_dotted_underline_and_frame_crossing_cells_do_not_redraw_the_grid():
+    grid = _boxed_grid(10, 10, 130, 100, cols=3, rows=2)
+    solid = grid + _boxed_grid(0, 0, 140, 120)
+    frags = [_frag('A', 22, 40), _frag('B', 22, 18, 1)]
+    assert build_tables(solid, frags, short_segments=_dots(18, 120, 32)) == build_tables(solid, frags)
+    frame = (_dots(20, 110, 18) + _dots(20, 110, 45)
+             + _dots(18, 45, 20, True) + _dots(18, 45, 110, True))
+    assert build_tables(solid, frags, short_segments=frame) == build_tables(solid, frags)
+
+
+def test_dotted_child_does_not_displace_original_grid_on_budget_exhaustion():
+    solid = _boxed_grid(0, 0, 140, 120) + _boxed_grid(10, 10, 130, 100, cols=3, rows=2)
+    frags = [_frag('A', 22, 40), _frag('B', 22, 18, 1)]
+    budget = TableBudget(7)
+    assert build_tables(solid, frags, short_segments=_dots(10, 130, 32), budget=budget) == build_tables(
+        solid, frags)
+    assert budget.remaining == 0
 
 
 def _dashed_pdf(vertical=True, irregular=False):

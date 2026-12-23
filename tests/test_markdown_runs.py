@@ -67,6 +67,17 @@ def test_runs_with_different_formatting_keep_their_own_markers():
     assert _md([TextRun(text="가", bold=True), TextRun(text="나", bold=True, underline=True)]) == "**가**<u>**나**</u>"
 
 
+def test_linked_note_keeps_markdown_reference_outside_page_links():
+    from dochan.output.markdown import _runs_to_cell_text
+
+    marker = TextRun('1', note_ref=1, link='#page-8')
+    runs = [TextRun('a', link='#page-8'), marker, TextRun('b', link='#page-8')]
+    for render in (_md, _runs_to_cell_text):
+        assert render(runs) == '[a](#page-8)[^1][b](#page-8)'
+        assert render([marker]) == '[^1]'
+    assert marker.link == '#page-8'
+
+
 def test_merging_stops_at_links_note_references_and_provenance_changes():
     from dochan.conversion import Provenance
 

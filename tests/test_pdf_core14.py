@@ -58,6 +58,21 @@ def test_custom_and_embedded_fonts_do_not_borrow_core14_metrics():
     assert not font_info("Helvetica", FontDescriptor={"FontFile": b"embedded"}).widths.explicit(65)
 
 
+def test_embedded_type1_uses_only_explicit_differences_and_preserves_tounicode():
+    from dochan.pdf.objects import PDFStream
+    encoding = {"Differences": [2, PDFName("fi"), PDFName("fl"), 39, PDFName("quoteright"),
+                                120, PDFName("unknownGlyph")]}
+    kwargs = {"FontDescriptor": {"FontFile": b"embedded"}, "FirstChar": 2, "Widths": [517]}
+    info = font_info("ABCDEF+Custom", encoding, **kwargs)
+    assert info.decode(b"\x02nal \x03ow 'x") == "ﬁnal ﬂow ’x"
+    assert info.widths.advance(2) == 517 and not info.widths.explicit(39)
+    assert not info.link_metrics_reliable
+    override = PDFStream({}, b"1 beginbfchar <02> <0041> endbfchar")
+    assert font_info("ABCDEF+Custom", encoding, ToUnicode=override, **kwargs).decode(b"\x02") == "A"
+    oversized = {"Differences": [2, PDFName("fi")] * 2049}
+    assert font_info("ABCDEF+Custom", oversized, **kwargs).decode(b"\x02") == "\x02"
+
+
 def test_unknown_difference_defers_link_geometry():
     info = font_info("Helvetica", {"Differences": [65, PDFName("unknownGlyph")]})
     frags = ContentTextExtractor.from_fonts({"F": info}, track_char_positions=True).extract_fragments(

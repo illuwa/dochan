@@ -21,7 +21,7 @@ from .formulas import FormulaExtractor
 from .objects import PDFName, PDFRef, PDFStream
 from .structure import PDFFile
 from .widths import WidthMap
-from .core14 import Core14Decoder, canonical_font, glyph_names
+from .core14 import Core14Decoder, apply_differences, canonical_font, glyph_names
 from .core14_metrics import GLYPH_WIDTHS
 from .tables import TableBudget, TableCandidate, build_tables
 from .text_tables import detect_text_tables
@@ -1093,23 +1093,30 @@ class PDFReader:
                 return recovered.decode
         # ToUnicode 없는 CID 폰트를 cp1252 로 해석하면 NUL 등 제어문자가
         # 본문으로 새어 나간다 — 경고를 남기고 해당 텍스트는 버린다 (감수 M4)
-        encoding = pdf.resolve(font.get("Encoding"))
-        if isinstance(encoding, dict):
-            encoding = pdf.resolve(encoding.get("BaseEncoding"))
+        simple_encoding = pdf.resolve(font.get("Encoding"))
+        encoding = (pdf.resolve(simple_encoding.get("BaseEncoding"))
+                    if isinstance(simple_encoding, dict) else simple_encoding)
         encoding_name = str(encoding) if isinstance(encoding, PDFName) else ""
         _base, names = self._core14_encoding(pdf, font)
+        macroman = encoding_name == "MacRomanEncoding"
+        fallback = (lambda raw: raw.decode("mac_roman", errors="replace")) if macroman else default_byte_decoder
         if names is not None:
-            macroman = encoding_name == "MacRomanEncoding"
-            fallback = (lambda raw: raw.decode("mac_roman", errors="replace")) if macroman else default_byte_decoder
             return Core14Decoder(names, fallback, preserve_undefined=macroman).decode
         if str(font.get("Subtype", "")) == "Type0" or encoding_name.startswith("Identity-"):
             pdf.warnings.append(
                 f"WARN: 폰트 {name}: ToUnicode 없는 CID 폰트 — 해당 텍스트를 추출할 수 없음"
             )
             return _drop_decoder
-        if encoding_name == "MacRomanEncoding":
-            return lambda raw: raw.decode("mac_roman", errors="replace")
-        return default_byte_decoder
+        if str(font.get("Subtype")) == "Type1" and isinstance(simple_encoding, dict):
+            # 내장 글꼴도 Differences에 명시된 합자·구두점은 읽을 수 있다.
+            # 기본 글꼴의 폭이나 링크 좌표까지 추정하지 않는다.
+            diff = pdf.resolve(simple_encoding.get("Differences"))
+            if isinstance(diff, list) and 0 < len(diff) <= 4096:
+                names = apply_differences({}, [pdf.resolve(item) for item in diff])
+                decoder = Core14Decoder(names, fallback)
+                decoder.reliable = False
+                return decoder.decode
+        return fallback
 
     def _cid_fallback_decoder(self, pdf: PDFFile, name: str, font: dict,
                               encoding_cmap=None):

@@ -35,8 +35,8 @@ GEOMETRY_TOLERANCE = 1.5
 MIN_BODY_LINE_CHARACTERS = 30
 MAX_BODY_LINE_WEIGHT = 1000
 BODY_SIZE_QUANTILE = 0.70
-# 두 내부 양성 문서의 구분선은 첫 정의보다 정확히 15pt 위였다.
-MAX_SEPARATOR_GAP = 15.0 + GEOMETRY_TOLERANCE
+# 한글의 하단 구분선과 첫 정의의 기준선 간격은 공개 보고서에서 최대 16.7pt다.
+MAX_SEPARATOR_GAP = 17.0
 # 표 행 괘선이 쌓인 간격으로 보는 거리(한 행 높이 여유). 각주 구분선 위로는 본문이 온다.
 STACKED_RULE_DISTANCE = 48.0
 _MARKER = re.compile(r"^\s*(\d{1,3})\)\s*$")
@@ -120,9 +120,9 @@ def _spend(budget, count, warnings, label="각주"):
     return False
 
 
-def _has_separator(segments, line, budget, warnings):
+def _separator_left(segments, line, budget, warnings, *, indent=0):
     if not _spend(budget, len(segments), warnings):
-        return False
+        return None
     verticals = sorted((segment.x0, min(segment.y0, segment.y1),
                         max(segment.y0, segment.y1)) for segment in segments
                        if all(math.isfinite(value) for value in
@@ -138,7 +138,7 @@ def _has_separator(segments, line, budget, warnings):
     horizontal_ys = [item[0] for item in horizontal]
     for segment in segments:
         if not _spend(budget, 1, warnings):
-            return False
+            return None
         if not all(math.isfinite(value) for value in
                    (segment.x0, segment.y0, segment.x1, segment.y1)):
             continue
@@ -147,7 +147,7 @@ def _has_separator(segments, line, budget, warnings):
         y = (segment.y0 + segment.y1) / 2
         left, right = sorted((segment.x0, segment.x1))
         if not (0 < y - line.y <= MAX_SEPARATOR_GAP
-                and abs(left - line.left) <= GEOMETRY_TOLERANCE
+                and -GEOMETRY_TOLERANCE <= line.left - left <= indent + GEOMETRY_TOLERANCE
                 and right - left > line.size):
             continue
         # 표 테두리는 각주 구분선이 아니다. 바로 위에 같은 폭의 가로선이 쌓여 있으면
@@ -155,7 +155,7 @@ def _has_separator(segments, line, budget, warnings):
         low = bisect_right(horizontal_ys, y + GEOMETRY_TOLERANCE)
         high = bisect_right(horizontal_ys, y + STACKED_RULE_DISTANCE)
         if not _spend(budget, high - low, warnings):
-            return False
+            return None
         if any(abs(other_left - left) <= GEOMETRY_TOLERANCE and abs(other_right - right) <= GEOMETRY_TOLERANCE
                for _y, other_left, other_right in horizontal[low:high]):
             continue
@@ -165,13 +165,13 @@ def _has_separator(segments, line, budget, warnings):
             low = bisect_left(vertical_xs, edge - GEOMETRY_TOLERANCE)
             high = bisect_right(vertical_xs, edge + GEOMETRY_TOLERANCE)
             if not _spend(budget, high - low, warnings):
-                return False
+                return None
             nearby.extend(verticals[low:high])
         attached = any(low - GEOMETRY_TOLERANCE <= y <= high + GEOMETRY_TOLERANCE
                        for _x, low, high in nearby)
         if not attached:
-            return True
-    return False
+            return left
+    return None
 
 
 class _Marker:
@@ -192,6 +192,20 @@ def _touching(left, right, size):
             and abs(right.size - size) <= 0.05 * size
             and abs(right.y - left.y) <= 0.1 * size
             and -0.1 * size <= gap <= 0.3 * size)
+
+
+def _host_gap_matches(host, marker, by_order):
+    gap = marker.x - host.x - host.width
+    if -max(.1 * host.size, GEOMETRY_TOLERANCE) <= gap <= .5 * host.size:
+        return True
+    # 글자별 음수 자간으로 조판한 문서는 직전 두 글자에서 같은 간격을
+    # 관찰한 경우에만 분할 표지의 깊은 겹침을 허용한다.
+    before = by_order.get(host.order - 1)
+    return (bool(marker.extra_orders) and host.order + 1 == marker.order
+            and before is not None and len(before.text) == len(host.text) == 1
+            and abs(before.size - host.size) <= .1 and abs(before.y - host.y) <= .1
+            and -.2 * host.size <= gap < 0
+            and abs(gap - (host.x - before.x - before.width)) <= .25)
 
 
 def _marker_candidates(small):
@@ -246,6 +260,83 @@ def _paragraph(line, page_number, strip_marker=False):
     return Paragraph(runs=runs, provenance=provenance)
 
 
+def _raised_notes(horizontal, segments, bounds, page_number, first_number, warnings):
+    """본문 끝과 정의 첫머리에 모두 위첨자로 찍힌 숫자를 짝짓는다."""
+    empty = ([], set(), {}, first_number)
+    bottom, top = bounds
+    limit = bottom + (top - bottom) * .25
+    if not segments or not any(bottom <= f.y <= limit and _DIGITS.fullmatch(f.text)
+                               for f in horizontal):
+        return empty
+    refs, labels = {}, {}
+    for i, frag in enumerate(horizontal):
+        if not _DIGITS.fullmatch(frag.text) or frag.note_ref:
+            continue
+        prev = horizontal[i - 1] if i else None
+        following = horizontal[i + 1] if i + 1 < len(horizontal) else None
+        label = frag.text.strip()
+        if (prev is not None and prev.order + 1 == frag.order
+                and .5 * prev.size <= frag.size <= .8 * prev.size
+                and .2 * prev.size <= frag.y - prev.y <= .5 * prev.size
+                and -.1 * prev.size <= frag.x - prev.x - prev.width <= .5 * prev.size):
+            refs.setdefault(label, []).append((frag, prev))
+        elif (bottom <= frag.y <= limit and following is not None
+              and following.order == frag.order + 1
+              and .5 * following.size <= frag.size <= .8 * following.size
+              and .2 * following.size <= frag.y - following.y <= .5 * following.size
+              and -.1 * following.size <= following.x - frag.x - frag.width <= .5 * following.size):
+            labels[following.order] = frag
+    if not labels or len(labels) > MAX_NOTES_PER_PAGE or not refs:
+        return empty
+    # 위첨자가 자체 줄에 있거나 정의와 같은 줄에 섞일 수 있다.
+    # 표지를 제외하고 조립하되, 확정된 표지와 줄만 소비한다.
+    excluded = {f.order for f in labels.values()}
+    lines = assemble_lines([f for f in horizontal if f.order not in excluded])
+    budget = [MAX_NOTE_GEOMETRY_CHECKS]
+    notes, consumed, references = [], set(), {}
+    margin = previous = None
+    for line in lines:
+        marker = labels.get(line.fragment_orders[0])
+        if marker is None and margin is None:
+            continue
+        if margin is not None:
+            if previous.y <= line.y and abs(previous.y - line.y) <= line.size:
+                # 수식의 위아래 조각 등은 줄 전체의 범위를 확정할 수 없다.
+                return empty
+            if not 0 < previous.y - line.y <= line.size * 1.8:
+                break
+            if abs(line.size - previous.size) > line.size * .05:
+                return empty
+        if marker is not None:
+            label = marker.text.strip()
+            if len(refs.get(label, [])) != 1:
+                return empty
+            ref, host = refs[label][0]
+            if (ref.order in references or ref.y <= line.y + host.size
+                    or not line.size <= .93 * host.size or not line.text.strip()):
+                return empty
+            if margin is None:
+                margin = _separator_left(segments, line, budget, warnings, indent=3 * line.size)
+                if margin is None:
+                    return empty
+                start = line.left
+            elif abs(start - line.left) > GEOMETRY_TOLERANCE:
+                return empty
+            consumed.add(marker.order)
+            number = first_number + len(notes)
+            references[ref.order] = number
+            notes.append(Footnote(type="footnote", paragraphs=[], number=number))
+        elif abs(line.left - margin) > GEOMETRY_TOLERANCE:
+            return empty
+        notes[-1].paragraphs.append(_paragraph(line, page_number))
+        consumed.update(line.fragment_orders)
+        previous = line
+    if (not notes or not excluded.issubset(consumed) or not consumed.isdisjoint(references)
+            or previous.text.rstrip().endswith(("-", "‐", "\u00ad"))):
+        return empty
+    return notes, consumed, references, first_number + len(notes)
+
+
 def detect_notes(fragments, segments, bounds, page_number, first_number=1, warnings=None,
                  *, _horizontal=None):
     """(Footnote 목록, 소비 정의 order 집합, 참조 order→번호, 다음 번호)를 반환한다."""
@@ -258,7 +349,11 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
         return empty
     prepared = _prepare_notes(fragments, bounds, _horizontal)
     if prepared is None:
-        return empty
+        if (not segments or not all(math.isfinite(v) for v in bounds)
+                or (_horizontal is None and not all(_finite_fragment(f) for f in fragments))):
+            return empty
+        horizontal = horizontal_note_fragments(fragments) if _horizontal is None else _horizontal
+        return _raised_notes(horizontal, segments, bounds, page_number, first_number, warnings)
     horizontal, body_fragments = prepared
     bottom, top = bounds
     lines = assemble_lines(horizontal)
@@ -292,27 +387,31 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
     definitions = [(index, line, _DEFINITION.match(line.text))
                    for index, line in enumerate(lines)
                    if bottom <= line.y <= bottom + (top - bottom) * 0.25
-                   and 0 < line.size < body * 0.9]
+                   and 0 < line.size < body * .95]
     definitions = [(index, line, match) for index, line, match in definitions if match]
     if not definitions:
-        return empty
+        return _raised_notes(horizontal, segments, bounds, page_number, first_number, warnings)
     if len(definitions) > MAX_NOTES_PER_PAGE:
         if warnings is not None:
             warnings.append("WARN: PDF 페이지 각주 수 한도(100) 초과 — 각주 복원 생략")
         return empty
     first = max(definitions, key=lambda item: item[1].y)[1]
     budget = [MAX_NOTE_GEOMETRY_CHECKS]
-    if not _has_separator(segments, first, budget, warnings):
+    if _separator_left(segments, first, budget, warnings) is None:
         return empty
-    markers = _marker_candidates([frag for frag in horizontal if 0 < frag.size <= body * 0.8])
+    markers = [(f, match) for f, match in _marker_candidates(horizontal)
+               if f.size <= body * .8 or f.extra_orders]
     if len(markers) > MAX_NOTE_MARKERS:
         if warnings is not None:
             warnings.append("WARN: PDF 각주 표지 수 한도(1000) 초과 — 각주 복원 생략")
         return empty
     # 각주 정의는 그것을 다는 본문보다 작게 짠다. 쪽의 최빈 크기(제목이 많으면
     # 본문보다 클 수 있다)뿐 아니라 정의 글자보다 뚜렷이 큰 글자도 표지의 바탕이다.
-    host_size = min(body * 0.95, min(line.size for _index, line, _match in definitions) * 1.1)
-    hosts = sorted((frag for frag in horizontal if frag.size >= host_size), key=lambda frag: frag.y)
+    definition_size = min(line.size for _index, line, _match in definitions)
+    host_size = min(body * 0.95, definition_size * 1.1)
+    local_size = min(host_size, definition_size * 1.05)
+    hosts = sorted((frag for frag in horizontal if frag.size >= local_size), key=lambda frag: frag.y)
+    by_order = {frag.order: frag for frag in hosts}
     host_ys = [frag.y for frag in hosts]
     max_size = max((host.size for host in hosts), default=0)
     references = {}
@@ -322,11 +421,21 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
         if not _spend(budget, len(nearby), warnings):
             return empty
         nearby = [host for host in nearby
-                  if 0.15 * host.size <= frag.y - host.y <= 0.3 * host.size
-                  # PDF 글리프 폭과 다음 조각 시작점의 반올림 차이는 기존
-                  # 기하 허용오차 안에서만 받아들인다. 더 깊은 겹침은 거부한다.
-                  and -max(0.1 * host.size, GEOMETRY_TOLERANCE)
-                  <= frag.x - host.x - host.width <= 0.5 * host.size]
+                  if ((host.size >= host_size and frag.size <= body * .8)
+                      or (frag.extra_orders and frag.size <= host.size * .8
+                          and host.order + 1 == frag.order))
+                  and 0.15 * host.size <= frag.y - host.y <= 0.3 * host.size
+                  and _host_gap_matches(host, frag, by_order)]
+        # 한 글자씩 그린 문서의 짧은 마지막 글자·구두점은 바로 앞 글자와
+        # 같은 표지의 바탕이다. 그리기 순서와 기준선이 모두 맞아야 한다.
+        if len(nearby) == 2:
+            left, last = sorted(nearby, key=lambda h: h.order)
+            if (last.order + 1 == frag.order and len(last.text) == 1
+                    and (frag.extra_orders or last.text in ".)。）")
+                    and left.order + 1 == last.order and abs(left.size - last.size) <= .1
+                    and abs(left.y - last.y) <= .1
+                    and -max(.2 * left.size, GEOMETRY_TOLERANCE) <= last.x - left.x - left.width <= .3 * left.size):
+                nearby = [last]
         if len(nearby) == 1:
             references.setdefault(match.group(1), []).append(frag)
     counts = Counter(match.group(1) for _index, _line, match in definitions)
@@ -335,6 +444,11 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
         refs = references.get(match.group(1), [])
         if len(refs) != 1 or counts[match.group(1)] != 1 or refs[0].y <= line.y + body:
             return empty
+        if line.size >= body * .9:
+            host = by_order.get(refs[0].order - 1)
+            if (not refs[0].extra_orders or host is None or host.size < line.size * 1.05
+                    or refs[0].size > host.size * .8):
+                return empty
     notes, consumed, reference_numbers = [], set(), {}
     accepted_splits = []
     number = first_number
@@ -352,7 +466,10 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
             prefix += segment.text
             if _MARKER.match(prefix):
                 if position + 1 < len(line.segments):
-                    left_margins.append(line.segments[position + 1].x0)
+                    start = line.segments[position + 1].x0
+                    left_margins.append(start)
+                    if 0 <= start - segment.x1 <= line.size * .5:
+                        left_margins.extend((segment.x1, (segment.x1 + start) / 2))
                 break
         for continuation in lines[index + 1:following]:
             gap = previous_y - continuation.y
@@ -394,11 +511,14 @@ def detect_notes(fragments, segments, bounds, page_number, first_number=1, warni
     # 모든 검증을 통과한 뒤에만 바꾼다.
     for marker in accepted_splits:
         marker.first.width = marker.width
+        marker.first.text = marker.text
+        marker.first.char_offsets = ()
     return notes, consumed, reference_numbers, number
 
 
 _ENDNOTE_HEADING = re.compile(r"^(?:미\s*주|end\s*notes|notes)$", re.IGNORECASE)
 _ENDNOTE_DEFINITION = re.compile(r"^\s*(\d{1,3})[.)]\s+\S")
+_BARE_ENDNOTE_DEFINITION = re.compile(r"^\s*(\d{1,3})\s+\S")
 _ENDNOTE_MARKER = re.compile(r"^\s*(\d{1,3})[.)]?\s*$")
 MAX_ENDNOTE_LINES = 200000
 MAX_ENDNOTE_CHARACTERS = 4 * 1024 * 1024
@@ -456,6 +576,54 @@ _NATIVE_SPEND = _spend
 
 
 def endnote_references(fragments, warnings=None, *, _horizontal=None):
+    """본문에 붙은 첫 위첨자 뒤에서 같은 높이로 이어지는 쉼표 목록을 읽는다."""
+    before = len(warnings or ())
+    markers = _initial_endnote_references(fragments, warnings, _horizontal=_horizontal)
+    if (not markers and len(fragments) <= MAX_NOTE_FRAGMENTS
+            and len(warnings or ()) == before and len(fragments) <= MAX_NOTE_GEOMETRY_CHECKS):
+        markers = _punctuation_references(fragments)
+    if not markers or not any(f.text == "," for f in fragments):
+        return markers
+    labels = dict(markers)
+    for i in range(1, len(fragments) - 1):
+        comma = fragments[i]
+        if comma.text != "," or comma.note_ref:
+            continue
+        left, right = fragments[i - 1], fragments[i + 1]
+        if (left.order in labels and right.order not in labels and not right.note_ref
+                and _DIGITS.fullmatch(left.text) and _DIGITS.fullmatch(right.text)
+                and _touching(left, comma, left.size) and _touching(comma, right, left.size)
+                and writing_direction(comma) == writing_direction(right) == "ltr"):
+            labels[right.order] = right.text.strip()
+            if len(labels) > MAX_NOTE_MARKERS:
+                if warnings is not None:
+                    warnings.append("WARN: PDF 미주 표지 수 한도 초과 — 참조 복원 생략")
+                return []
+    return sorted(labels.items()) if len(labels) > len(markers) else markers
+
+
+def _punctuation_references(fragments):
+    """본문 높이를 벗어난 위첨자는 문장 끝과 다음 문장이 같은 기준선일 때만 받는다."""
+    markers = []
+    for i, left in enumerate(fragments):
+        if not left.text.endswith((".", "。", "!", "?")) or i + 2 >= len(fragments):
+            continue
+        f, right = fragments[i + 1], fragments[i + 2]
+        if (not f.note_ref and _DIGITS.fullmatch(f.text) and right.text[:1].isalpha()
+                and left.order + 1 == f.order == right.order - 1
+                and abs(left.y - right.y) <= .1 and abs(left.size - right.size) <= .1
+                and 0 < .5 * left.size <= f.size <= .8 * left.size
+                and max(.3 * left.size, left.size - f.size) < f.y - left.y <= .5 * left.size
+                and -.1 * left.size <= f.x - left.x - left.width <= .3 * left.size
+                and 0 <= right.x - f.x - f.width <= .5 * left.size
+                and all(_finite_fragment(x) and writing_direction(x) == "ltr" for x in (left, f, right))):
+            markers.append((f.order, f.text.strip()))
+            if len(markers) > MAX_NOTE_MARKERS:
+                return []
+    return markers if len(markers) >= 2 else []
+
+
+def _initial_endnote_references(fragments, warnings=None, *, _horizontal=None):
     """Mirror the geometry in C when the reader supplies validated horizontals."""
     if (_cnotes is not None and _horizontal is not None
             and len(fragments) <= MAX_NOTE_FRAGMENTS
@@ -507,11 +675,49 @@ def _endnote_reference_runs(line, order, number, original_runs=None):
     return result
 
 
+def _definition_margins(line, label):
+    """번호·구두점이 따로 그려졌으면 그 뒤 실제 첫 글자도 내어쓰기 기준이다."""
+    margins = [line.left]
+    prefix = ""
+    for index, segment in enumerate(line.segments[:4]):
+        prefix += segment.text.strip()
+        if prefix not in (label, label + ".", label + ")"):
+            continue
+        if index + 1 < len(line.segments):
+            following = line.segments[index + 1]
+            if following.text.strip() not in (".", ")"):
+                margins.append(following.x0)
+                break
+    return margins
+
+
+def _bibliography_boundary(entries, begin):
+    """같은 쪽에서 미주와 같은 모양으로 가운데 정렬한 참고문헌 제목을 찾는다."""
+    draft, heading = entries[begin]
+    for i in range(begin + 2, len(entries) - 1):
+        d, line = entries[i]
+        if d is not draft:
+            break
+        if (line.text.strip().casefold() not in ("bibliography", "참고문헌")
+                or abs(line.left + line.right - heading.left - heading.right) > 2 * GEOMETRY_TOLERANCE
+                or abs(line.size - heading.size) > .1 or line.y >= heading.y
+                or line.left <= entries[begin + 1][1].left or entries[i + 1][1].left >= line.left):
+            continue
+        # 미주 구역 양쪽에 같은 독립 구분 문단이 있으면 둘 다 본문에 둔다.
+        prior = entries[i - 1][1]
+        if (begin and entries[begin - 1][0] is d and prior.text == entries[begin - 1][1].text
+                and abs(prior.left - entries[begin - 1][1].left) <= GEOMETRY_TOLERANCE
+                and entries[i - 2][1].y - prior.y > 2 * prior.size):
+            return i - 1
+        return i
+    return None
+
+
 def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
     """명시적인 문서 끝 미주 구역을 여러 페이지에 걸쳐 원자적으로 연결한다.
 
-    제목·번호 정의·앞선 위첨자가 모두 일치하고 뒤에 본문/표가 없는 경우만
-    이동한다. 증거 없는 마지막 페이지 전체를 미주로 간주하지 않는다.
+    제목·번호 정의·앞선 위첨자가 모두 일치해야 이동한다. 미주 뒤에
+    공간을 두고 따로 배치된 발행처 문단은 본문에 남긴다.
     """
     if sum(len(g) for d in drafts for g in d.groups) > MAX_ENDNOTE_LINES:
         if warnings is not None:
@@ -531,7 +737,8 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
     if chapter_number != first_number:
         return chapter_number
     begin = headings[0]
-    section = entries[begin + 1:]
+    boundary = _bibliography_boundary(entries, begin)
+    section = entries[begin + 1:boundary]
     if not section:
         return first_number
     heading_draft, heading = entries[begin]
@@ -557,57 +764,100 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
     if len(references) > MAX_NOTE_MARKERS:
         return first_number
     definitions = []
+    bare_numbers = bool(_BARE_ENDNOTE_DEFINITION.match(section[0][1].text))
+    # 같은 정의를 여러 번 인용한 경우는 명확한 미주 제목과 최초 등장 순서,
+    # 서로 다른 참조 위치까지 확인한다. 일반 Notes 절은 기존의 유일성 조건을 유지한다.
+    allow_repeated = (bare_numbers and heading.text.strip().casefold() != "notes"
+                      and list(references) == [str(i + 1) for i in range(len(references))])
+    seen_markers = set()
     for d, line in section:
         if not (all(math.isfinite(value) for value in (line.size, line.y, line.left, line.right))
                 and line.size > 0 and line.direction == "ltr"):
             return first_number
         match = _ENDNOTE_DEFINITION.match(line.text)
+        if bare_numbers:
+            if match:
+                # 일부 표지에만 마침표가 있는 경우에는 실제 번호 열과
+                # 내용 열이 첫 정의의 두 열에 맞아야 한다.
+                first = _definition_margins(section[0][1], "1")
+                current = _definition_margins(line, match.group(1))
+                if (len(first) != 2 or len(current) != 2
+                        or any(abs(a - b) > GEOMETRY_TOLERANCE for a, b in zip(first, current))):
+                    return first_number
+            else:
+                match = _BARE_ENDNOTE_DEFINITION.match(line.text)
+            if match and match.group(1) != str(len(definitions) + 1):
+                return first_number
         if match:
             if len(definitions) >= MAX_NOTE_MARKERS:
                 return first_number
             if any(item[0] == match.group(1) for item in definitions):
                 return first_number
-            if len(references.get(match.group(1), [])) != 1:
+            refs = references.get(match.group(1), [])
+            if not refs or (not allow_repeated and len(refs) != 1):
                 return first_number
+            for source, order in refs:
+                if (id(source), order) in seen_markers:
+                    return first_number
+                seen_markers.add((id(source), order))
             definitions.append((match.group(1), [(d, line)]))
         else:
             if not definitions:
                 return first_number
             first = definitions[-1][1][0][1]
             previous_draft, previous = definitions[-1][1][-1]
-            margins = [first.left]
-            if len(first.segments) > 1 and _ENDNOTE_MARKER.fullmatch(first.segments[0].text):
-                margins.append(first.segments[1].x0)
+            margins = _definition_margins(first, definitions[-1][0])
+            if boundary is not None:
+                body_left = references[definitions[-1][0]][0][0].left
+                if first.size <= first.left - body_left <= 4 * first.size:
+                    margins.append(body_left)
+            # 모든 참조의 정의를 읽고 마지막 쪽에서 별도 단락으로
+            # 넘어가면 발행처 글 등을 미주에 섞지 않는다.
+            if (bare_numbers and len(definitions) == len(references) and d is drafts[-1]
+                    and d is previous_draft and previous.y - line.y > first.size * 4
+                    and line.left > max(margins) + GEOMETRY_TOLERANCE):
+                break
             if (abs(line.size - first.size) > .1
                     or not any(abs(line.left - left) <= GEOMETRY_TOLERANCE for left in margins)
                     or (d is previous_draft and not 0 < previous.y - line.y <= line.size * 2)):
                 return first_number
             definitions[-1][1].append((d, line))
+    # 구두점 없는 표지는 일반 문단과 혼동하기 쉽다. 1부터 빠짐없이 이어지는
+    # 둘 이상의 정의와 앞선 위첨자 번호 집합이 맞아야 한다.
+    if bare_numbers and (len(definitions) < 2 or len(definitions) != len(references)):
+        return first_number
+    if boundary is not None and (len(definitions) < 2 or len(references) != len(definitions)
+                                 or any(label != str(i) for i, (label, _) in enumerate(definitions, 1))):
+        return first_number
     planned = []
     reference_updates = {}
     for offset, (label, lines) in enumerate(definitions):
         number = first_number + offset
-        source, order = references[label][0]
-        runs = _endnote_reference_runs(source, order, number, reference_updates.get(id(source)))
-        if runs is None:
-            return first_number
-        reference_updates[id(source)] = runs
+        for source, order in references[label]:
+            if not _spend(budget, len(source.fragment_orders), warnings, "미주"):
+                return first_number
+            _, original = reference_updates.get(id(source), (source, source.runs))
+            runs = _endnote_reference_runs(source, order, number, original)
+            if runs is None:
+                return first_number
+            reference_updates[id(source)] = (source, runs)
         paragraphs = []
         for index, (d, line) in enumerate(lines):
             paragraph = _paragraph(line, d.page_number)
             if index == 0:
-                prefix = re.match(r"^\s*\d{1,3}[.)]\s*", paragraph.text).end()
+                prefix = re.match(r"^\s*\d{1,3}[.)]?\s*", paragraph.text).end()
                 for run in paragraph.runs:
                     removed = min(prefix, len(run.text))
                     run.text = run.text[removed:]
                     prefix -= removed
                 paragraph.runs = [r for r in paragraph.runs if r.text]
             paragraphs.append(paragraph)
-        planned.append((source, runs, lines, Footnote(type="endnote", paragraphs=paragraphs, number=number)))
+        planned.append((lines, Footnote(type="endnote", paragraphs=paragraphs, number=number)))
     # 판단이 모두 끝난 뒤에만 본문과 참조를 수정한다.
     dropped.setdefault(heading_draft.page_number, set()).add(id(heading))
-    for source, runs, lines, note in planned:
-        source.runs = reference_updates[id(source)]
+    for source, runs in reference_updates.values():
+        source.runs = runs
+    for lines, note in planned:
         lines[0][0].notes.append(note)
         for d, line in lines:
             dropped.setdefault(d.page_number, set()).add(id(line))

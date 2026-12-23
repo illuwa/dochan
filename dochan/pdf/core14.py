@@ -50,12 +50,17 @@ def glyph_names(base_font, encoding, truetype=False):
     name = str(encoding) if encoding is not None else builtin
     if name not in ENCODINGS:
         return None
+    return apply_differences(ENCODINGS[name], differences)
+
+
+def apply_differences(base, differences):
+    """ISO 32000-1 §9.6.6의 바이트별 덮어쓰기. 기본 글꼴을 모르면 빈 맵을 쓴다."""
     if _ccmap is not None and isinstance(differences, list):
         try:
-            return _ccmap.differences(ENCODINGS[name], differences)
+            return _ccmap.differences(base, differences)
         except _ccmap.Bailout:
             pass
-    names = dict(ENCODINGS[name])
+    names = dict(base)
     if isinstance(differences, list):
         code = -1
         for value in differences[:4096]:

@@ -104,3 +104,5 @@ def test_split_marker_leaves_no_gap_before_following_word(tmp_path):
     path.write_bytes(_build_pdf(objects))
     markdown = Dochan(str(path)).to_markdown()
     assert "Rate[^1]rose" in markdown
+    assert any(r.text == "1)" and r.note_ref == 1
+               for p in Dochan(str(path)).doc.find_all("paragraph") for r in p.runs)

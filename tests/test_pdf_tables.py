@@ -37,6 +37,26 @@ def _boxed_grid(left, bottom, right, top, cols=1, rows=1):
     return lines
 
 
+def test_nested_flow_columns_keep_centered_arrows_in_merged_cells():
+    from dochan.pdf.tables import build_tables
+
+    frame = _boxed_grid(0, 0, 240, 130)
+    columns = [s for left in (10, 90, 170) for s in _boxed_grid(left, 20, left + 60, 100, rows=2)]
+    frags = [_frag(text, x, y, n) for n, (text, x, y) in enumerate([
+        ('a', 20, 75), ('b', 100, 75), ('c', 180, 75), ('d', 20, 30), ('e', 100, 30),
+        ('f', 180, 30), ('→', 75, 56), ('→', 155, 56)])]
+    # No enclosing cell, a missing connector, or other text between boxes.
+    assert len(build_tables(columns, frags)) == 3
+    for partial in (frags[:-1], frags + [_frag('x', 75, 30, 8)]):
+        outer, = build_tables(frame + columns, partial)
+        assert sum(hasattr(b, 'rows') for b in outer.table.rows[0][0].paragraphs) == 3
+    outer, = build_tables(frame + columns, frags)
+    table, = outer.table.rows[0][0].paragraphs
+    assert [[c.text for c in r] for r in table.rows] == [['a', '→', 'b', '→', 'c'], ['d', '', 'e', '', 'f']]
+    assert [c.row_span for c in table.rows[0]] == [1, 2, 1, 2, 1]
+    assert outer.fragment_orders == set(range(8))
+
+
 def test_full_grid_text_top_to_bottom_and_provenance():
     from dochan.pdf.tables import build_tables
 

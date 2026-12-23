@@ -54,6 +54,72 @@ def test_note_rejects_ambiguous_reference_and_body_definition():
     assert detect(fragments)[0] == []
 
 
+def test_note_accepts_one_host_split_before_punctuation():
+    pieces = [frag("Text", 40, 500, order=0), frag(".", 64, 500, order=1),
+              frag("1)", 70, 502.5, size=9, order=2),
+              frag("1) Detail", 40, 100, size=10, order=3)]
+    notes, consumed, references, _ = detect(pieces)
+    assert [n.text for n in notes] == ["Detail"]
+    assert consumed == {3} and references == {2: 1}
+    pieces[1].y += .5
+    assert not detect(pieces)[0]
+    pieces[1].y -= .5
+    pieces[1].order = 10
+    assert not detect(pieces)[0]
+    pieces[1].order = 1
+    pieces[1].text = "X"
+    assert not detect(pieces)[0]
+
+
+def raised_sample():
+    return [frag("Text", 40, 500, 12, 0), frag("1", 64, 504.5, 8, 1),
+            frag("More", 40, 480, 12, 2), frag("2", 64, 484.5, 8, 3),
+            frag("1", 52, 104, 6, 4), frag("First definition", 56, 100, 9, 5),
+            frag("second line", 40, 89, 9, 6),
+            frag("2", 52, 82, 6, 7), frag("Other definition", 56, 78, 9, 8)]
+
+
+def test_reject_raised_block_if_last_definition_is_clipped():
+    data = raised_sample()
+    data[-1].text = "Cross-page hyphen-"
+    assert not detect(data)[0]
+    data[-1].text = "Expression"
+    data += [frag("Continuation", 110, 84, 9, 9)]
+    assert not detect(data)[0]
+
+
+def test_split_note_may_follow_a_local_caption_or_kerned_word():
+    for size in (10, 14):
+        pieces = [frag("A long repeated sample of the body", 40, 680 - i * 16, 12, i)
+                  for i in range(3)]
+        pieces += [frag("Roch", 40, 500, size, 3), frag("e", 40 + size * 2, 500, size, 4),
+                   frag("1", 40 + size * 2.5, 500 + size * .21, size * .75, 5),
+                   frag(")", 40 + size * 2.875, 500 + size * .21, size * .75, 6),
+                   frag("1) Detail", 40, 98.4, 9.48, 7)]
+        assert detect(pieces)[1:3] == ({6, 7}, {5: 1})
+        pieces[7].y -= 2
+        assert not detect(pieces)[0]
+        pieces[7].y += 2
+        pieces[4].order = 11
+        assert not detect(pieces)[0]
+
+
+def test_raised_digits_require_a_matching_raised_definition_and_rule():
+    for position, change in [(1, {"y": 500}), (4, {"y": 100}), (7, {"text": "3"}),
+                             (8, {"size": 12}), (8, {"x": 85})]:
+        data = raised_sample()
+        for key, value in change.items():
+            setattr(data[position], key, value)
+        assert not detect(data)[0]
+    assert not detect(raised_sample(), segments=[])[0]
+    ambiguous = raised_sample() + [frag("Text", 40, 400, 12, 9), frag("1", 64, 404.5, 8, 10)]
+    assert not detect(ambiguous)[0]
+    notes, consumed, refs, following = detect(raised_sample(), first_number=6)
+    assert [n.text for n in notes] == ["First definition\nsecond line", "Other definition"]
+    assert refs == {1: 6, 3: 7} and following == 8
+    assert consumed == {4, 5, 6, 7, 8}
+
+
 def test_note_consumes_continuation_once_and_leaves_footer():
     fragments = sample()
     fragments.extend([frag("Continued", 40, 85, size=10.5, order=3),

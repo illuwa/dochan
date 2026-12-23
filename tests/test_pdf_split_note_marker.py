@@ -118,6 +118,31 @@ def test_two_digit_split_marker_has_no_phantom_suffix():
     notes, consumed, references, _following = detect(fragments)
     assert [note.number for note in notes] == [1] and references == {1: 1}
     assert {2, 3} <= consumed
+    assert fragments[1].text == "12)"
+
+
+def test_tight_tracking_before_split_marker_must_be_observed():
+    def pair(gap):
+        return [frag("A", 40, 500, order=0, width=12),
+                frag("B", 50.2, 500, order=1, width=12),
+                frag("1", 62.2 + gap, 502.5, size=9, order=2),
+                frag(")", 66.7 + gap, 502.5, size=9, order=3),
+                frag("1) Definition", 40, 100, size=10, order=4),
+                frag("More body", 40, 480, order=5)]
+    assert detect(pair(-1.8))[2] == {2: 1}
+    assert not detect(pair(-2.3))[0]
+    assert not detect(pair(-3.2))[0]
+
+
+def test_definition_indent_in_marker_gap_and_close_caption_size():
+    fragments = [frag("Body", 40, 500, 10, 0), frag("1", 60, 502, 7.5, 1),
+                 frag(")", 63.75, 502, 7.5, 2), frag("1)", 40, 100, 9.4, 3),
+                 frag("Detail", 54, 100, 9.4, 4), frag("continued", 51, 88, 9.4, 5),
+                 frag("Body text", 40, 420, 10, 6),
+                 frag("Title", 40, 680, 14, 7), frag("Body text", 40, 410, 10, 8)]
+    assert [n.text for n in detect(fragments)[0]] == ["Detail\ncontinued"]
+    fragments[3].size = 10
+    assert not detect(fragments)[0]
 
 
 def test_marker_detection_does_not_mutate_fragments():

@@ -579,6 +579,20 @@ def endnote_references(fragments, warnings=None, *, _horizontal=None):
     """본문에 붙은 첫 위첨자 뒤에서 같은 높이로 이어지는 쉼표 목록을 읽는다."""
     before = len(warnings or ())
     markers = _initial_endnote_references(fragments, warnings, _horizontal=_horizontal)
+    # 쪽 끝에서는 다음 문장의 기준선으로 검증할 수 없다. 문장부호와
+    # 인접한 마지막 조각만 제한된 높이 범위에서 별도로 확인한다.
+    if (markers and len(fragments) >= 2 and len(fragments) <= MAX_NOTE_FRAGMENTS
+            and len(warnings or ()) == before and len(markers) < MAX_NOTE_MARKERS):
+        host, marker = fragments[-2:]
+        match = _ENDNOTE_MARKER.fullmatch(marker.text)
+        if (match and not marker.note_ref and host.text.endswith((".", "。", "!", "?"))
+                and host.order + 1 == marker.order
+                and all(_finite_fragment(f) and writing_direction(f) == "ltr" for f in (host, marker))
+                and 0 < .5 * host.size <= marker.size <= .8 * host.size
+                and max(.3 * host.size, host.size - marker.size) < marker.y - host.y <= .5 * host.size
+                and -.1 * host.size <= marker.x - host.x - host.width <= .3 * host.size
+                and all(order != marker.order for order, _ in markers)):
+            markers.append((marker.order, match.group(1)))
     if (not markers and len(fragments) <= MAX_NOTE_FRAGMENTS
             and len(warnings or ()) == before and len(fragments) <= MAX_NOTE_GEOMETRY_CHECKS):
         markers = _punctuation_references(fragments)
@@ -713,6 +727,75 @@ def _bibliography_boundary(entries, begin):
     return None
 
 
+def _two_column_endnote_section(section, references):
+    """번호·들여쓰기·세로 겹침이 함께 확인된 쪽만 열 순서로 읽는다."""
+    if not section or not references or set(references) != {str(i) for i in range(1, len(references) + 1)}:
+        return None
+    size = section[0][1].size
+    pages = []
+    for item in section:
+        if not pages or pages[-1][0][0] is not item[0]:
+            pages.append([])
+        pages[-1].append(item)
+    result = []
+    label_lines = set()
+    expected = 1
+    for page in pages:
+        if expected > len(references):
+            break
+        candidates = []
+        for d, line in page:
+            match = _BARE_ENDNOTE_DEFINITION.match(line.text)
+            if match and abs(line.size - size) <= .15:
+                candidates.append((line.left, line, int(match.group(1))))
+        positions = sorted(candidates, key=lambda item: item[0])
+        if len(positions) < 4:
+            return None
+        gaps = [(positions[i + 1][0] - positions[i][0], i) for i in range(len(positions) - 1)]
+        gap, split = max(gaps)
+        if gap < 8 * size:
+            return None
+        boundary = (positions[split][0] + positions[split + 1][0]) / 2
+        columns = [[], []]
+        for candidate in candidates:
+            columns[candidate[0] > boundary].append(candidate)
+        starts = [min((item[0] for item in col), default=0) for col in columns]
+        columns = [[item for item in col if item[0] <= starts[i] + size]
+                   for i, col in enumerate(columns)]
+        if min(map(len, columns)) < 2:
+            return None
+        for column in columns:
+            column.sort(key=lambda item: -item[1].y)
+        ranges = [(min(item[1].y for item in col), max(item[1].y for item in col)) for col in columns]
+        if min(ranges[0][1], ranges[1][1]) <= max(ranges[0][0], ranges[1][0]):
+            return None
+        for column in columns:
+            for _x, _line, number in column:
+                if number != expected:
+                    return None
+                label_lines.add(id(_line))
+                expected += 1
+        starts = [min(item[0] for item in col) for col in columns]
+        page_columns = [[], []]
+        for item in page:
+            d, line = item
+            if abs(line.size - size) > .15:
+                # 쪽 바닥의 별도 쪽 번호는 미주에 포함하지 않는다.
+                if line.y < d.bounds[0] + (d.bounds[1] - d.bounds[0]) * .1:
+                    continue
+                return None
+            col = int(line.left > boundary)
+            if not starts[col] - size <= line.left <= starts[col] + 3 * size:
+                return None
+            page_columns[col].append(item)
+        for column in page_columns:
+            indents = [line.left for _d, line in column if id(line) not in label_lines]
+            if indents and max(indents) - min(indents) > 2 * GEOMETRY_TOLERANCE:
+                return None
+            result.extend(sorted(column, key=lambda item: -item[1].y))
+    return (result, label_lines) if expected == len(references) + 1 else None
+
+
 def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
     """명시적인 문서 끝 미주 구역을 여러 페이지에 걸쳐 원자적으로 연결한다.
 
@@ -763,6 +846,9 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
                 references.setdefault(label, []).append((line, order))
     if len(references) > MAX_NOTE_MARKERS:
         return first_number
+    ordered_section = _two_column_endnote_section(section, references)
+    if ordered_section is not None:
+        section, column_labels = ordered_section
     definitions = []
     bare_numbers = bool(_BARE_ENDNOTE_DEFINITION.match(section[0][1].text))
     # 같은 정의를 여러 번 인용한 경우는 명확한 미주 제목과 최초 등장 순서,
@@ -775,6 +861,8 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
                 and line.size > 0 and line.direction == "ltr"):
             return first_number
         match = _ENDNOTE_DEFINITION.match(line.text)
+        if ordered_section is not None and id(line) not in column_labels:
+            match = None
         if bare_numbers:
             if match:
                 # 일부 표지에만 마침표가 있는 경우에는 실제 번호 열과
@@ -785,7 +873,8 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
                         or any(abs(a - b) > GEOMETRY_TOLERANCE for a, b in zip(first, current))):
                     return first_number
             else:
-                match = _BARE_ENDNOTE_DEFINITION.match(line.text)
+                match = (_BARE_ENDNOTE_DEFINITION.match(line.text)
+                         if ordered_section is None or id(line) in column_labels else None)
             if match and match.group(1) != str(len(definitions) + 1):
                 return first_number
         if match:
@@ -807,6 +896,8 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
             first = definitions[-1][1][0][1]
             previous_draft, previous = definitions[-1][1][-1]
             margins = _definition_margins(first, definitions[-1][0])
+            if ordered_section is not None and first.left - first.size <= line.left <= first.left + 3 * first.size:
+                margins.append(line.left)
             if boundary is not None:
                 body_left = references[definitions[-1][0]][0][0].left
                 if first.size <= first.left - body_left <= 4 * first.size:
@@ -817,7 +908,7 @@ def detect_endnotes(drafts, dropped, first_number=1, warnings=None):
                     and d is previous_draft and previous.y - line.y > first.size * 4
                     and line.left > max(margins) + GEOMETRY_TOLERANCE):
                 break
-            if (abs(line.size - first.size) > .1
+            if (abs(line.size - first.size) > (.15 if ordered_section is not None else .1)
                     or not any(abs(line.left - left) <= GEOMETRY_TOLERANCE for left in margins)
                     or (d is previous_draft and not 0 < previous.y - line.y <= line.size * 2)):
                 return first_number

@@ -24,6 +24,74 @@ def pages(title="Endnotes"):
                       fragment("Final line", 40, 686, 10, 1)])]
 
 
+def test_two_column_endnotes_follow_columns_not_rows():
+    body = []
+    for index in range(4):
+        body.extend((fragment("Text", 40, 500 - index * 25, 12, index * 2),
+                     fragment(str(index + 1), 64, 503 - index * 25, 8, index * 2 + 1)))
+    notes = [fragment("Endnotes", 40, 700, 14, 0),
+             fragment("1 First", 40, 650, 9, 1),
+             fragment("continued first", 40, 639, 9.12, 2),
+             fragment("2 Second", 40, 620, 9, 3),
+             fragment("3 Third", 300, 648, 9, 4),
+             fragment("continued third", 300, 637, 9, 5),
+             fragment("4 Fourth", 300, 618, 9, 6)]
+    data = [draft(1, body), draft(2, notes)]
+    data[1].groups[0].sort(key=lambda line: -line.y)
+    assert detect_endnotes(data, {}) == 5
+    assert [n.text for n in data[1].notes] == [
+        "First\ncontinued first", "Second", "Third\ncontinued third", "Fourth"]
+
+
+def test_endnote_page_final_raised_number_requires_sentence_end():
+    earlier = [fragment("Body", 40, 530, 12, 0), fragment("17", 64, 534, 8, 1)]
+    host = fragment("Sentence.", 40, 500, 10.78, 2)
+    marker = fragment("18", host.x + host.width, 504.33, 7.31, 3)
+    assert endnote_references(earlier + [host, marker]) == [(1, "17"), (3, "18")]
+    host.text = "Sentence"
+    assert endnote_references(earlier + [host, marker]) == [(1, "17")]
+    host.text = "Sentence."
+    assert endnote_references(earlier + [host, marker, fragment("Next", 40, 470, 10.78, 4)]) == [(1, "17")]
+    assert endnote_references([host, marker]) == []
+
+
+def test_two_column_rejects_overlapping_single_column_and_ambiguous_boundary():
+    from dochan.pdf.notes import _two_column_endnote_section
+
+    refs = {str(i): [object()] for i in range(1, 5)}
+    single = draft(2, [fragment("1 First", 40, 650, 9, 0),
+                       fragment("2 Second", 40, 650, 9, 1),
+                       fragment("3 Third", 40, 620, 9, 2),
+                       fragment("4 Fourth", 40, 600, 9, 3)])
+    assert _two_column_endnote_section([(single, line) for line in single.groups[0]], refs) is None
+    ambiguous = draft(2, [fragment("1 First", 40, 650, 9, 0),
+                          fragment("2 Second", 40, 620, 9, 1),
+                          fragment("3 Third", 300, 648, 9, 2),
+                          fragment("4 Fourth", 300, 618, 9, 3),
+                          fragment("uncertain", 170, 630, 9, 4)])
+    assert _two_column_endnote_section([(ambiguous, line) for line in ambiguous.groups[0]], refs) is None
+    inconsistent = draft(2, [fragment("1 First", 40, 650, 9, 0),
+                             fragment("continued", 50, 640, 9, 1),
+                             fragment("shifted", 63, 630, 9, 2),
+                             fragment("2 Second", 40, 620, 9, 3),
+                             fragment("3 Third", 300, 648, 9, 4),
+                             fragment("4 Fourth", 300, 618, 9, 5)])
+    assert _two_column_endnote_section([(inconsistent, line) for line in inconsistent.groups[0]], refs) is None
+
+
+def test_two_column_rejects_empty_column_and_discontinuous_numbers():
+    from dochan.pdf.notes import _two_column_endnote_section
+
+    refs = {str(i): [object()] for i in range(1, 5)}
+    for fragments in (
+        [fragment("1 First", 40, 650, 9, 0), fragment("2 Second", 40, 620, 9, 1)],
+        [fragment("1 First", 40, 650, 9, 0), fragment("2 Second", 40, 620, 9, 1),
+         fragment("4 Fourth", 300, 648, 9, 2), fragment("3 Third", 300, 618, 9, 3)],
+    ):
+        data = draft(2, fragments)
+        assert _two_column_endnote_section([(data, line) for line in data.groups[0]], refs) is None
+
+
 def test_endnote_cross_page_definition_uses_existing_model():
     drafts = pages()
     drops = {}

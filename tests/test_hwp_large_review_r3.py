@@ -30,7 +30,10 @@ def test_exhausted_tracked_document_does_not_repeat_fallback(monkeypatch, tmp_pa
     assert [e.text for s in reader.doc.sections for e in s.elements] == ["view"] * 5
     assert len(reader.errors) == 1
     assert "document record count" in reader.errors[0]
-    assert not any(name.startswith("BodyText/") for name in opened)
+    # 파싱된 섹션(0~4)의 style 되 map companion 만 BodyText 를 연다 —
+    # 예산 소진 후(5~999)에는 헛되이 다시 열지 않는다.
+    assert sorted(name for name in opened if name.startswith("BodyText/")) == [
+        "BodyText/Section%d" % index for index in range(5)]
 
 
 def test_exhausted_record_budget_skips_decompression(monkeypatch):

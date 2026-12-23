@@ -19,6 +19,7 @@ from .hwp.crypto import HWP5CryptoError, open_legacy_des
 from .hwp.distdoc import decode_distribution_section
 from .hwp.doc_info import DocInfoParser
 from .hwp.header import FileHeader
+from .hwp.revisions import build_style_remapper, paragraph_style_texts
 from .hwp.section import HWPRecordLimitError, SectionParser
 from .hwpx.parser import HWPXParser
 from .hwpx.revisions import validate_revision_mode
@@ -458,6 +459,29 @@ class Dochan:
                         max_bytes=MAX_OLE_STREAM_SIZE,
                         budget=stream_budget,
                     )
+                    # 변경 추적 ViewText 는 스타일 테이블 재정렬 후에도 옛
+                    # style_id 를 간직할 수 있다 — 같은 문단의 BodyText
+                    # 번호로 되 map 한다(정렬쌍 다수결, 실패하면 생략).
+                    # 예산이 소진된 섹션은 parse_stream 이 곧바로 비어
+                    # 되돌아가므로 companion 읽기를 건너뛴다.
+                    style_remapper = None
+                    companion_data = None
+                    if (body_storage == 'ViewText'
+                            and section_parser.budget_allows_parsing(stream_data)):
+                        companion = f"BodyText/Section{section_idx}"
+                        if ole.exists(companion):
+                            companion_data = read_ole_stream(
+                                ole,
+                                companion,
+                                max_bytes=MAX_OLE_STREAM_SIZE,
+                                budget=stream_budget,
+                            )
+                            style_remapper = build_style_remapper(
+                                paragraph_style_texts(
+                                    companion_data, file_header.is_compressed),
+                                paragraph_style_texts(
+                                    stream_data, file_header.is_compressed),
+                            ) or None
                     fallback_name = f"BodyText/Section{section_idx}"
                     allow_body_fallback = (
                         self._revision_mode == 'preserve'
@@ -472,6 +496,7 @@ class Dochan:
                             reject_record_limit=allow_body_fallback,
                             distribution_decoder=(decode_distribution_section
                                                   if file_header.is_distribution else None),
+                            style_remapper=style_remapper,
                         )
                     except HWPRecordLimitError:
                         # Reject ViewText before model/cell budgets are consumed.
@@ -480,11 +505,19 @@ class Dochan:
                             f"WARN: HWP revision ViewText/Section{section_idx} record limit; "
                             f"{fallback_name} fallback attempted; deleted revision text unavailable"
                         )
-                        stream_data = read_ole_stream(
-                            ole, fallback_name, max_bytes=MAX_OLE_STREAM_SIZE,
-                            budget=stream_budget,
-                        )
-                        section = section_parser.parse_stream(stream_data, file_header.is_compressed)
+                        if companion_data is not None:
+                            # companion 이 이미 읽은 같은 스트림이다 — 예산 재차감 없음.
+                            stream_data = companion_data
+                        else:
+                            stream_data = read_ole_stream(
+                                ole, fallback_name, max_bytes=MAX_OLE_STREAM_SIZE,
+                                budget=stream_budget,
+                            )
+                        # BodyText ID 는 원번호이다 — view→body 되 map 은
+                        # ViewText 스트림 전용이다.
+                        section = section_parser.parse_stream(
+                            stream_data, file_header.is_compressed,
+                            style_remapper=None)
                     self.doc.sections.append(section)
                 except BoundedIOError:
                     raise

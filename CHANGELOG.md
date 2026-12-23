@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### HWP 변경 추적 서식
+
+- 변경 추적 문서의 ViewText 가 스타일 테이블 재정렬 후에도 옛 style 번호를 간직하던 문제를 고쳤다.
+  두 스트림의 문단 정렬쌍 다수결로 BodyText 번호를 되 map 하고, preserve 모드의 서식이 final 과
+  일치한다(공개 시장구조조사: preserve Markdown == final Markdown).
+
 ### HWP 열기 암호
 
 - EncryptVersion 0(레거시 DES) 열기 암호로 보호된 HWP 를 `password=`로 읽는다. 공개 표본

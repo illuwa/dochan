@@ -173,3 +173,87 @@ def test_revision_problem_warning_is_deduplicated_across_paragraphs(mode):
         project_text_result(text, [struct.pack("<III", 0, 4, 0x10000001)], changes, mode, errors)
     assert len(errors) == 1
     assert "[reference]" in errors[0]
+
+
+def _styled_section(pairs):
+    out = b""
+    for style, text in pairs:
+        body = bytearray(22)
+        body[10] = style
+        out += (_record(66, 0, bytes(body))
+                + _record(67, 1, (text + "\r").encode("utf-16-le")))
+    return out
+
+
+class RenumberedOle(TrackedOle):
+    """ViewText 가 옛 style 번호를 간직한 변경 추적 문서(재정렬 표본 축소판)."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.streams["BodyText/Section0"] = _styled_section([(0, "alpha"), (1, "beta")])
+        self.streams["ViewText/Section0"] = _styled_section(
+            [(3, "alpha"), (1, "beta"), (3, "gamma")])
+
+
+def test_paragraph_style_texts_extracts_style_and_text():
+    from dochan.hwp.revisions import paragraph_style_texts
+    data = _styled_section([(3, "alpha"), (1, "beta")])
+    # 끝 패딩(0x00/CR)은 걷는다 — 마지막 글자의 UTF-16 하위 바이트까지
+    # 정렬 일관성에만 쓰이는 거품이다.
+    stripped = ("alpha\r").encode("utf-16-le").rstrip(b"\x00\r")
+    assert paragraph_style_texts(data, False) == [(3, stripped),
+                                                  (1, "beta\r".encode("utf-16-le").rstrip(b"\x00\r"))]
+
+
+def test_build_style_remapper_majority_votes():
+    from dochan.hwp.revisions import build_style_remapper
+    body = [(0, b"alpha"), (1, b"beta")]
+    view = [(3, b"alpha"), (1, b"beta"), (3, b"gamma")]
+    assert build_style_remapper(body, view) == {3: 0}
+    assert build_style_remapper([], view) == {}
+    # 항등 매핑은 사전에 넣지 않는다.
+    assert build_style_remapper([(0, b"a")], [(0, b"a")]) == {}
+
+
+def test_build_style_remapper_skips_oversize(monkeypatch):
+    from dochan.hwp import revisions
+    monkeypatch.setattr(revisions, "MAX_STYLE_REMAP_PARAGRAPHS", 2)
+    body = [(0, b"a"), (0, b"b"), (0, b"c")]
+    assert revisions.build_style_remapper(body, [(3, b"a")]) == {}
+
+
+def test_preserve_remaps_stale_viewtext_style_ids(monkeypatch, tmp_path):
+    monkeypatch.setattr("dochan.reader.cfb.OleFileIO", RenumberedOle)
+    path = tmp_path / "renumbered.hwp"
+    path.write_bytes(b"\xd0\xcf\x11\xe0")
+    reader = Dochan(path)  # preserve 기본
+    paragraphs = reader.doc.find_all("paragraph")
+    # 정렬쌍("alpha")의 다수결로 3→0. 삭제분("gamma")도 같은 낡은 번호 3 이라
+    # 같은 매핑을 받는다 — 재정렬은 문단이 아니라 스타일 테이블의 성질이다.
+    assert [paragraph.style_id for paragraph in paragraphs] == [0, 1, 0]
+    assert [paragraph.text for paragraph in paragraphs] == ["alpha", "beta", "gamma"]
+
+
+def test_final_keeps_bodytext_styles(monkeypatch, tmp_path):
+    monkeypatch.setattr("dochan.reader.cfb.OleFileIO", RenumberedOle)
+    path = tmp_path / "renumbered.hwp"
+    path.write_bytes(b"\xd0\xcf\x11\xe0")
+    reader = Dochan(path, revision_mode="final")
+    paragraphs = reader.doc.find_all("paragraph")
+    assert [paragraph.style_id for paragraph in paragraphs] == [0, 1]
+    assert [paragraph.text for paragraph in paragraphs] == ["alpha", "beta"]
+
+
+def test_public_large_tracked_document_preserve_matches_final():
+    import os
+    from pathlib import Path
+    root = os.environ.get("DOCHAN_CORPUS")
+    if not root:
+        pytest.skip("DOCHAN_CORPUS is unset")
+    name = "rhwp-1130000-201900011_D0150004-1-002_2017년기준_시장구조조사.hwp"
+    path = Path(root) / "hwp-public" / "hwp" / name
+    if not path.exists():
+        pytest.skip("public large tracked HWP is unavailable")
+    preserve = Dochan(str(path)).to_markdown()
+    final = Dochan(str(path), revision_mode="final").to_markdown()
+    assert preserve == final

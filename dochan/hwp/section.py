@@ -292,10 +292,26 @@ class SectionParser:
             self._document_error_keys.add(key)
             self.errors.append(message)
 
+    def budget_allows_parsing(self, stream_data: bytes) -> bool:
+        """parse_stream 이 내용을 실제로 파싱할 상태인지.
+
+        parse_stream 의 예산 조기 종료 조건과 같은 판정이다 — 변경 추적
+        companion(BodyText) 읽기 같은 부수 작업이 소진된 예산으로 헛되이
+        나가지 않게 한다.
+        """
+        if not stream_data:
+            return False
+        return (self._document_records < MAX_HWP_DOCUMENT_RECORDS
+                and self._document_bytes < MAX_HWP_DOCUMENT_BYTES)
+
     def parse_stream(self, stream_data: bytes, is_compressed: bool,
                      *, reject_record_limit: bool = False,
-                     distribution_decoder=None) -> Section:
+                     distribution_decoder=None,
+                     style_remapper=None) -> Section:
         self._reset_section_limits()
+        # 변경 추적 ViewText 의 낡은 style_id 를 BodyText 번호로 되 map.
+        # 섹션마다 달라지므로 파서 생성이 아니라 스트림 파싱 시점에도 건다.
+        self._style_remapper = style_remapper
         # A prior section may have consumed the whole document budget. Do
         # not inflate or reject ViewText again: that would trigger a futile
         # BodyText fallback and one warning per remaining section.
@@ -647,7 +663,11 @@ class SectionParser:
             if len(para_rec.data) >= 10:
                 para.para_shape_id = struct.unpack_from("<H", para_rec.data, 8)[0]
             if len(para_rec.data) >= 11:
-                para.style_id = para_rec.data[10]
+                style_id = para_rec.data[10]
+                remapper = getattr(self, '_style_remapper', None)
+                if remapper:
+                    style_id = remapper.get(style_id, style_id)
+                para.style_id = style_id
             # CharShape 기반 TextRun 분할
             remaining = max(0, self.MAX_DOCUMENT_TEXT_RUNS - self._document_text_runs)
             para.runs, plain_tail = self._text_runs(text_result, char_shape_data, remaining)

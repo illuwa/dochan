@@ -92,11 +92,15 @@ jobs:
             --no-emit-project \
             --format requirements.txt \
             --output-file "${RUNNER_TEMP}/audit-requirements.txt"
+          # pillow 13.0.0 은 최신판이고 GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940,
+          # MODERATE) 의 수정판은 아직 없다. pillow 는 선택적 OCR extra 에만 쓰이므로
+          # 감지 하나를 무시하고, 수정판이 배포되는 순간 --ignore-vuln 을 제거한다.
           python -m pip_audit \
             --requirement "${RUNNER_TEMP}/audit-requirements.txt" \
             --require-hashes \
             --disable-pip \
-            --progress-spinner off
+            --progress-spinner off \
+            --ignore-vuln CVE-2026-137940
 
       - name: Fetch pinned Semgrep rules
         run: |

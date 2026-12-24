@@ -1075,6 +1075,23 @@ class HWPXParser:
                                 elements.append(item)
                             else:
                                 deferred.append(item)
+                        elif isinstance(item, Table) and item._floats and any(
+                                run.text.strip() for run in runs):
+                            # 떠 있는 표(treatAsChar=0) 이 *의미 있는* 글자 앞에
+                            # 있으면 문단을 자르지 않는다. 정답: 같은 이름의 HWP 는
+                            # 표 앞뒤 글자를 한 문단으로 내고 표를 뒤에 둔다(공개
+                            # SQUARE 2건 — 시장구조조사형 수학 문제지, 그리고
+                            # text_footnote HWP 짝 — 표 뒤 탭 문자까지 한 문단으로
+                            # 합친다). 표는 문단 끝에 대기 목록으로 나가 앞뒤 글자와
+                            # 한 문단으로 합쳐진다.
+                            #
+                            # 표 앞에 공백 런만 있거나 아무 글자도 없으면 그 공백은
+                            # 패딩일 뿐이다. HWP 는 이런 표를 문단 앞에 낸다
+                            # (position==0 → movable 와 같은 관측). 정답: 보도자료
+                            # 156781661 PDF 는 떠 있는 표 *아래*에 뒤 글자를 낸다.
+                            # 그 경우는 기존 동작(flush_flow·append)이 이미 맞으므로
+                            # defer 하지 않는다 — 선행 표가 뒤집히던 회귀도 막는다.
+                            deferred.append(item)
                         else:
                             # 표·수식·도형은 기존 문단 경계를 유지한다.
                             flush_flow()
@@ -1480,6 +1497,7 @@ class HWPXParser:
         배치하면 병합이 있는 행부터 열이 통째로 밀린다.
         """
         table = Table()
+        table._floats = _table_floats(tbl_elem)
 
         row_cnt = _int_attr(tbl_elem, 'rowCnt', 0)
         col_cnt = _int_attr(tbl_elem, 'colCnt', 0)
@@ -1871,6 +1889,18 @@ def _equation_treat_as_char(eq_elem) -> bool:
     position = _find_child(eq_elem, 'pos')
     value = position.get('treatAsChar') if position is not None else eq_elem.get('treatAsChar')
     return value in ('1', 'true')
+
+
+def _table_floats(tbl_elem) -> bool:
+    """<hp:pos treatAsChar="0"> 인 떠 있는 표인가.
+
+    속성이 없으면 글자처럼 취급하는 기존 동작을 유지한다(명세의 기본값 추정
+    대신 관측한 "0"만 떠 있는 표로 본다).
+    """
+    position = _find_child(tbl_elem, 'pos')
+    if position is None:
+        return False
+    return position.get('treatAsChar') in ('0', 'false')
 
 
 def _parse_equation_elem(eq_elem) -> Equation:

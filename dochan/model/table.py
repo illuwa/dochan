@@ -94,6 +94,8 @@ class Table:
     rows: List[List[Cell]] = field(default_factory=list)
     caption: list = field(default_factory=list)   # 캡션 문단 목록
     caption_side: str = "BOTTOM"                  # TOP | BOTTOM | LEFT | RIGHT
+    # 떠 있는 표(<hp:pos treatAsChar="0">): 문단을 자르지 않고 문단 끝에 낸다.
+    _floats: bool = field(default=False, repr=False, compare=False)
 
     @property
     def row_count(self) -> int:

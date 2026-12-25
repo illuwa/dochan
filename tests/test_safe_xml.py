@@ -69,9 +69,10 @@ def test_large_token_stream_and_dtd_guard():
 
     assert streamed()[0][1].get('value') == 'x' * size
     # 구버전 expat(2.6 미만)은 조각이 올 때마다 끝나지 않은 토큰을 처음부터 다시 훑는다.
-    # 그래서 조각이 1MiB 이상이어야 한다: 같은 입력을 한 번에 넘기는 fromstring 과 비교하면
-    # 1MiB 조각은 약 4배, 256KiB 는 약 13배, 64KiB 는 약 49배다(expat 2.2.8 실측).
-    assert_cpu_ratio(streamed, lambda: xml.fromstring(source), 10.0)
+    # iterparse 는 이벤트가 나오지 않는 동안 조각을 모아 두 배씩 큰 묶음으로 넘기므로, 같은 입력을
+    # 한 번에 넘기는 fromstring 과 비슷한 시간이 든다(expat 2.2.8 실측 약 1.2배, 묶지 않으면 약 4배).
+    # 조각 크기를 줄인 더 민감한 검사는 test_safe_xml_stream_batching.py 에 있다.
+    assert_cpu_ratio(streamed, lambda: xml.fromstring(source), 2.5)
     with pytest.raises(xml.ForbiddenDTD):
         list(xml.iterparse(BytesIO(b'<!DOCTYPE r [<!ENTITY x "boom">]><r>&x;</r>')))
 

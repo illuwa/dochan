@@ -472,6 +472,13 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
 
     The stream belongs to the caller. Prolog chunks are quarantined until the
     first element, so even a declaration crossing chunk boundaries is rejected.
+
+    Expat before 2.6 rescans an unfinished token from its start on every feed,
+    so one long token fed chunk by chunk costs quadratic time. While feeds
+    produce no events, chunks are collected and handed over only once they are
+    as large as everything fed since the last event: the batches double, and
+    the rescanned total stays within a small multiple of the input. The first
+    feed that produces an event returns to single chunks.
     """
     guard = None
     pending = []
@@ -483,8 +490,11 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
     declarations = 0
     decoder = None
     selected = (tag,) if isinstance(tag, str) else tag
+    delivered = 0  # feeds that produced an event, selected or not
+    stalled = 0    # amount fed since the last event: bounds the token Expat may rescan
     def drain():
-        nonlocal elements, declarations
+        nonlocal elements, declarations, delivered
+        event = None
         for event, node in pull.read_events():
             if event == 'start-ns':
                 declarations += 1
@@ -507,53 +517,87 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
                     node.clear()
                     if stack:
                         del stack[-1][:]
+        if event is not None:
+            delivered += 1  # once per feed: nothing is added to the per-event loop
 
-    while True:
-        chunk = source.read(CHUNK_SIZE)
-        if not chunk:
-            break
-        first = total == 0
-        if first and b'<?xml'.startswith(chunk[:5]):
-            declaration = bytearray(chunk)
-            while len(declaration) < 5 and b'<?xml'.startswith(declaration):
-                extra = source.read(CHUNK_SIZE)
-                if not extra:
-                    break
-                declaration.extend(extra)
-                if len(declaration) > max_bytes:
-                    raise ValueError('XML size limit exceeded')
-            if declaration.startswith(b'<?xml'):
-                complete = b'?>' in declaration
-                while not complete:
+    def chunks():
+        nonlocal total, decoder
+        while True:
+            chunk = source.read(CHUNK_SIZE)
+            if not chunk:
+                return
+            first = total == 0
+            if first and b'<?xml'.startswith(chunk[:5]):
+                declaration = bytearray(chunk)
+                while len(declaration) < 5 and b'<?xml'.startswith(declaration):
                     extra = source.read(CHUNK_SIZE)
                     if not extra:
                         break
-                    complete = b'?>' in declaration[-1:] + extra
                     declaration.extend(extra)
                     if len(declaration) > max_bytes:
                         raise ValueError('XML size limit exceeded')
-            chunk = bytes(declaration)
-        total += len(chunk)
-        if total > max_bytes:
-            raise ValueError('XML size limit exceeded')
-        if first:
-            declaration = _encoding.match(chunk)
-            if declaration:
-                name = declaration.group(1).decode('ascii')
-                try:
-                    normalized = codecs.lookup(name).name
-                except LookupError as exc:
-                    raise XMLSyntaxError('unknown XML encoding') from exc
-                if normalized not in ('utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'ascii', 'iso8859-1'):
-                    decoder = codecs.getincrementaldecoder(name)()
-        if decoder is not None:
-            chunk = decoder.decode(chunk)
-        if first:
+                if declaration.startswith(b'<?xml'):
+                    complete = b'?>' in declaration
+                    while not complete:
+                        extra = source.read(CHUNK_SIZE)
+                        if not extra:
+                            break
+                        complete = b'?>' in declaration[-1:] + extra
+                        declaration.extend(extra)
+                        if len(declaration) > max_bytes:
+                            raise ValueError('XML size limit exceeded')
+                chunk = bytes(declaration)
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError('XML size limit exceeded')
+            if first:
+                declaration = _encoding.match(chunk)
+                if declaration:
+                    name = declaration.group(1).decode('ascii')
+                    try:
+                        normalized = codecs.lookup(name).name
+                    except LookupError as exc:
+                        raise XMLSyntaxError('unknown XML encoding') from exc
+                    if normalized not in ('utf-8', 'utf-16', 'utf-16-le', 'utf-16-be', 'ascii', 'iso8859-1'):
+                        decoder = codecs.getincrementaldecoder(name)()
+            if decoder is not None:
+                chunk = decoder.decode(chunk)
+            yield chunk
+
+    def batches():
+        held = []
+        size = 0
+        incoming = chunks()
+        while True:
+            try:
+                chunk = next(incoming)
+            except StopIteration:
+                break
+            except Exception:
+                # A failing stream or the size limit must not drop what was already
+                # read: parse it first, so completed nodes are delivered as before.
+                if held:
+                    yield held[0][:0].join(held)
+                raise
+            held.append(chunk)
+            size += len(chunk)
+            if size >= stalled:
+                yield held[0] if len(held) == 1 else held[0][:0].join(held)
+                held = []
+                size = 0
+        if held:
+            yield held[0][:0].join(held)
+
+    started = False
+    for chunk in batches():
+        if not started:
+            started = True
             guard = _prolog_parser()
         if guard is not None:
             pending.append(chunk)
             try:
                 guard.Parse(chunk, False)
+                stalled += len(chunk)
                 continue
             except _RootReached:
                 guard = None
@@ -563,8 +607,10 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
                 raise XMLSyntaxError(str(exc)) from exc
             except LookupError as exc:
                 raise XMLSyntaxError('unknown XML encoding') from exc
+        before = delivered
         pull.feed(chunk)
         yield from drain()
+        stalled = 0 if delivered != before else stalled + len(chunk)
     if guard is not None:
         buffered = ('' if decoder else b'').join(pending)
         check_prolog(buffered)

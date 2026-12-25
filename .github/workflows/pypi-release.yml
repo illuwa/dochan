@@ -92,11 +92,20 @@ jobs:
             --no-emit-project \
             --format requirements.txt \
             --output-file "${RUNNER_TEMP}/audit-requirements.txt"
+          # pip-audit exits non-zero on any finding, so the verdict comes from the JSON report:
+          # a finding passes only while it is listed in .github/pip-audit-exceptions.json AND has
+          # no fixed release. A fix appearing, an unlisted finding, a stale exception or a missing
+          # report all fail the gate.
           python -m pip_audit \
             --requirement "${RUNNER_TEMP}/audit-requirements.txt" \
             --require-hashes \
             --disable-pip \
-            --progress-spinner off
+            --progress-spinner off \
+            --format json \
+            --output "${RUNNER_TEMP}/pip-audit.json" || true
+          python scripts/check_dependency_audit.py \
+            --report "${RUNNER_TEMP}/pip-audit.json" \
+            --exceptions .github/pip-audit-exceptions.json
 
       - name: Fetch pinned Semgrep rules
         run: |
@@ -412,3 +421,34 @@ jobs:
           user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
           attestations: false
+
+  # The PyPI token never meets a writable GITHUB_TOKEN: only this job may write contents.
+  github-release:
+    name: Create GitHub Release
+    needs: [publish]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+
+      - name: Create release from the CHANGELOG section
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/extract_release_notes.py \
+            --tag "${GITHUB_REF_NAME}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --output "${RUNNER_TEMP}/release-notes.md"
+          # A re-run must not overwrite notes that were edited by hand.
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "Release ${GITHUB_REF_NAME} already exists; leaving it unchanged."
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --verify-tag \
+              --title "dochan ${GITHUB_REF_NAME#v}" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi

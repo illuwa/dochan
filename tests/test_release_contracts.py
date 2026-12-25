@@ -189,3 +189,31 @@ def test_rust_toolchain_and_rustup_are_pinned_with_checksums():
     assert "sha256sum --check --strict" in workflow
     # Release wheels must carry the Rust extension; a missing cargo is only tolerated locally.
     assert "_xls_sheet_rust" in _read("scripts/verify_accel_wheel.py")
+
+
+def test_dependency_audit_exceptions_expire_instead_of_being_ignored():
+    workflow = _read(".github/workflows/pypi-release.yml")
+    security = workflow.split("\n  security:\n", 1)[1].split("\n  rust:\n", 1)[0]
+    exceptions = json.loads(_read(".github/pip-audit-exceptions.json"))["exceptions"]
+
+    assert "--ignore-vuln" not in workflow
+    assert "--format json" in security
+    assert security.index("python -m pip_audit") < security.index("scripts/check_dependency_audit.py")
+    assert "--exceptions .github/pip-audit-exceptions.json" in security
+    assert all(entry["id"] and entry["package"] and entry["reason"] for entry in exceptions)
+
+
+def test_github_release_follows_publication_with_its_own_write_permission():
+    workflow = _read(".github/workflows/pypi-release.yml")
+    publish = workflow.split("\n  publish:\n", 1)[1].split("\n  github-release:\n", 1)[0]
+    release = workflow.split("\n  github-release:\n", 1)[1]
+
+    assert "contents: write" not in workflow.split("\n  github-release:\n", 1)[0]
+    assert "contents: read" in publish
+    assert "PYPI_API_TOKEN" not in release
+    assert "needs: [publish]" in release
+    assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in release
+    assert "contents: write" in release
+    assert "scripts/extract_release_notes.py" in release
+    assert "gh release create" in release and "--verify-tag" in release
+    assert "release notes" in _read("RELEASING.md").lower()

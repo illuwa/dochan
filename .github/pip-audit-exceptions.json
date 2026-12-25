@@ -1,0 +1,10 @@
+{
+  "exceptions": [
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "recorded": "2026-12-25",
+      "reason": "GHSA-rr9w-vmjp-9cg9 (moderate): no fixed Pillow release exists (13.0.0 is the latest). Pillow is only pulled in by the optional ocr extra, and neither dochan nor pytesseract calls ImageMath."
+    }
+  ]
+}

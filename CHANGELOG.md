@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### 릴리스 절차
+
+- 태그 워크플로가 PyPI 게시 뒤 CHANGELOG 의 해당 버전 구역으로 GitHub Release 를 만든다. 1.24.0 은 PyPI 에만
+  올라가고 GitHub Release 가 빠져 있어 같은 방식으로 만든 노트로 채웠다.
+- 의존성 감사는 수정판이 아직 없는 취약점만 `.github/pip-audit-exceptions.json` 에 사유와 함께 예외로 둔다.
+  수정판이 나오거나 더 이상 보고되지 않는 예외는 검사를 실패시킨다. 지금 예외는 선택적 OCR extra 의
+  Pillow 13.0.0(CVE-2026-137940, ImageMath 정수 나눗셈) 한 건이다.
+
 ## [1.24.0] - 2026-12-24
 
 ### HWP 변경 추적 서식

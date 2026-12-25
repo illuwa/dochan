@@ -64,3 +64,17 @@ PATCH release.
    git push origin "v${DOCHAN_VERSION}"
    ```
 6. `vX.Y.Z` tags trigger `.github/workflows/pypi-release.yml`. Publishing waits for the full Python matrix and all security gates, then re-validates the tag, source versions, and wheel `METADATA` before upload.
+7. After the PyPI upload the `github-release` job creates the GitHub Release for the tag. Its release notes are the
+   `[X.Y.Z]` section of `CHANGELOG.md` (`scripts/extract_release_notes.py`), so that section must exist and be
+   non-empty before tagging. Preview them locally with
+   `python scripts/extract_release_notes.py --tag "v${DOCHAN_VERSION}" --repository illuwa/dochan --output notes.md`.
+   An existing release is left unchanged; never re-push a tag or re-run a tag workflow just to fix the notes
+   (edit the release with `gh release edit` instead).
+
+## Dependency audit exceptions
+
+The `Security gates` job fails on every `pip-audit` finding except those listed in
+`.github/pip-audit-exceptions.json`, and a listed finding passes only while it has **no fixed release**
+(`scripts/check_dependency_audit.py`). When the gate reports that a fixed release exists, raise the dependency in
+`pyproject.toml`, re-lock, and delete the exception; when it reports a stale exception, delete it. Add an exception
+only for a finding without a fix, with the reason it does not affect dochan.

@@ -9,6 +9,8 @@
 - 의존성 감사는 수정판이 아직 없는 취약점만 `.github/pip-audit-exceptions.json` 에 사유와 함께 예외로 둔다.
   수정판이 나오거나 더 이상 보고되지 않는 예외는 검사를 실패시킨다. 지금 예외는 선택적 OCR extra 의
   Pillow 13.0.0(CVE-2026-137940, ImageMath 정수 나눗셈) 한 건이다.
+- CI 의 GitHub 액션 핀을 Node.js 24 대응판으로 올렸다(checkout 7.0.1, setup-python 7.1.0, upload-artifact 7.0.2,
+  download-artifact 8.0.2). Node.js 20 지원 종료 경고가 사라진다.
 
 ## [1.24.0] - 2026-12-24
 

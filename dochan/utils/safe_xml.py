@@ -492,6 +492,7 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
     selected = (tag,) if isinstance(tag, str) else tag
     delivered = 0  # feeds that produced an event, selected or not
     stalled = 0    # amount fed since the last event: bounds the token Expat may rescan
+    failing = False  # the source raised: deliver what is complete, then re-raise
     def drain():
         nonlocal elements, declarations, delivered
         event = None
@@ -565,6 +566,7 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
             yield chunk
 
     def batches():
+        nonlocal failing
         held = []
         size = 0
         incoming = chunks()
@@ -576,8 +578,8 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
             except Exception:
                 # A failing stream or the size limit must not drop what was already
                 # read: parse it first, so completed nodes are delivered as before.
-                if held:
-                    yield held[0][:0].join(held)
+                failing = True
+                yield ('' if decoder else b'').join(held)
                 raise
             held.append(chunk)
             size += len(chunk)
@@ -609,6 +611,8 @@ def iterparse(source, events=('end',), tag=None, *, max_bytes=MAX_BYTES,
                 raise XMLSyntaxError('unknown XML encoding') from exc
         before = delivered
         pull.feed(chunk)
+        if failing and hasattr(pull, 'flush'):
+            pull.flush()  # Expat 2.6+ may still be deferring input it was already given
         yield from drain()
         stalled = 0 if delivered != before else stalled + len(chunk)
     if guard is not None:

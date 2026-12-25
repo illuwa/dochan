@@ -87,22 +87,27 @@ def test_unfinished_token_is_not_fed_chunk_by_chunk(document, monkeypatch):
 
 
 def test_unfinished_prolog_token_is_not_checked_chunk_by_chunk(monkeypatch):
-    calls = []
+    parsers = []
     make = xml._prolog_parser
 
     class Recording:
         def __init__(self):
             self.parser = make()
+            self.calls = []
+            parsers.append(self)
 
         def Parse(self, data, final=False):
-            calls.append(len(data))
+            self.calls.append(len(data))
             return self.parser.Parse(data, final)
 
     monkeypatch.setattr(xml, "_prolog_parser", Recording)
     monkeypatch.setattr(xml, "CHUNK_SIZE", CHUNK)
     document = b"<!--" + b"x" * FILL + b"--><r><row/></r>"
     assert [tag for event, tag in _events(document) if event == "end"] == ["row", "r"]
-    assert _rescanned(calls) <= 4 * len(document), calls
+    # 검사기마다 따로 센다: 루트를 못 본 채 끝나면 check_prolog 가 새 검사기로 전체를 한 번 더 본다.
+    assert parsers
+    for parser in parsers:
+        assert _rescanned(parser.calls) <= 4 * len(document), parser.calls
 
 
 def test_ordinary_document_is_still_fed_chunk_by_chunk(monkeypatch):
@@ -170,7 +175,8 @@ def test_events_before_a_syntax_error_are_still_delivered(chunk_size, monkeypatc
 
 def test_rows_read_before_a_stream_failure_are_still_delivered(monkeypatch):
     # 손상된 압축 스트림은 읽는 도중에 예외를 낸다. 그때까지 읽은 조각은 모아 두던 것까지 파싱해
-    # 이미 끝난 행을 내보낸 뒤에 예외를 올린다(조각마다 넘기던 때와 같은 결과).
+    # 이미 끝난 행을 내보낸 뒤에 예외를 올린다. expat 2.6 이상은 받은 입력의 파싱을 스스로 미루기도
+    # 하므로(재파싱 지연) flush 로 마저 파싱시킨다: expat 판과 무관하게 같은 결과가 나온다.
     monkeypatch.setattr(xml, "CHUNK_SIZE", 64)
 
     class Failing(BytesIO):

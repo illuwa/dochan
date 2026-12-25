@@ -4,6 +4,8 @@ import time
 
 import pytest
 
+from conftest import assert_cpu_ratio
+
 from dochan.utils import safe_xml as xml
 
 
@@ -21,11 +23,12 @@ def test_reject_declarations_before_tree_parser(declaration, encoding, monkeypat
     source = (declaration + '<r>&x;</r>').encode(encoding)
     called = []
     monkeypatch.setattr(xml, "_parse_tree", lambda *a, **k: called.append(True))
-    started = time.monotonic()
+    started = time.process_time()
     with pytest.raises(xml.ForbiddenDTD):
         xml.fromstring(source)
     assert not called
-    assert time.monotonic() - started < 2
+    # 몇 바이트짜리 입력이 멈추지 않는지만 보는 안전망이다. 러너가 바빠도 늘지 않게 CPU 시간으로 잰다.
+    assert time.process_time() - started < 2
 
 
 def test_depth_and_size_limits():
@@ -58,10 +61,17 @@ def test_namespace_scope_rebinding():
 
 
 def test_large_token_stream_and_dtd_guard():
-    source = b'<r><row value="' + b'x' * (24 * 1024 * 1024) + b'"/></r>'
-    started = time.monotonic()
-    assert list(xml.iterparse(BytesIO(source), events=('end',), tag='row'))[0][1].get('value') == 'x' * (24 * 1024 * 1024)
-    assert time.monotonic() - started < 8
+    size = 24 * 1024 * 1024
+    source = b'<r><row value="' + b'x' * size + b'"/></r>'
+
+    def streamed():
+        return list(xml.iterparse(BytesIO(source), events=('end',), tag='row'))
+
+    assert streamed()[0][1].get('value') == 'x' * size
+    # 구버전 expat(2.6 미만)은 조각이 올 때마다 끝나지 않은 토큰을 처음부터 다시 훑는다.
+    # 그래서 조각이 1MiB 이상이어야 한다: 같은 입력을 한 번에 넘기는 fromstring 과 비교하면
+    # 1MiB 조각은 약 4배, 256KiB 는 약 13배, 64KiB 는 약 49배다(expat 2.2.8 실측).
+    assert_cpu_ratio(streamed, lambda: xml.fromstring(source), 10.0)
     with pytest.raises(xml.ForbiddenDTD):
         list(xml.iterparse(BytesIO(b'<!DOCTYPE r [<!ENTITY x "boom">]><r>&x;</r>')))
 

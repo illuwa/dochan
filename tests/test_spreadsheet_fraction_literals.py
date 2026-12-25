@@ -2,7 +2,7 @@
 
 import random
 import string
-from time import perf_counter
+from conftest import assert_cpu_scaling
 
 import pytest
 
@@ -47,12 +47,10 @@ def test_fraction_malformed_formats_fall_back_without_exception():
 
 def test_fraction_token_scan_scales_linearly():
     formatter = SpreadsheetNumberFormatter()
-    short = r"#\:" * 5000 + "#/?"
-    long = r"#\:" * 10000 + "#/?"
-    started = perf_counter()
-    formatter._fraction_tokens(short)
-    short_time = perf_counter() - started
-    started = perf_counter()
-    formatter._fraction_tokens(long)
-    long_time = perf_counter() - started
-    assert long_time < max(short_time * 3.5, 0.5)
+
+    def prepare(escapes):
+        section = r"#\:" * escapes + "#/?"
+        return lambda: formatter._fraction_tokens(section)
+
+    # 이스케이프 리터럴이 8배면 시간도 약 8배다. 토큰마다 앞부분을 다시 훑으면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 20_000, 160_000, 22.0)

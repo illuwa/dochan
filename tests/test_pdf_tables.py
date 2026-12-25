@@ -421,24 +421,24 @@ def test_component_cap_drops_smallest_candidates_with_a_warning(monkeypatch):
 
 def test_thousands_of_text_boxes_inside_one_frame_stay_fast():
     # Opus 감수: 틀 안 상자 5,000개에서 8초 — 조각을 bbox 범위로 잘라 넘기고 후보 수를 제한한다
-    import time
+    from conftest import assert_cpu_scaling
     from dochan.pdf.tables import build_tables
 
-    segments = _boxed_grid(0, 0, 1500, 1500)
-    frags = []
-    n = 0
-    for r in range(70):
-        for c in range(70):
-            x0, y0 = 10 + c * 21, 10 + r * 21
-            segments += _boxed_grid(x0, y0, x0 + 12, y0 + 12)
-            frags.append(_frag('x', x0 + 1, y0 + 3, n, width=6))
-            n += 1
-    started = time.perf_counter()
-    warnings = []
-    outer, = build_tables(segments, frags, warnings=warnings)
-    elapsed = time.perf_counter() - started
-    assert outer.fragment_orders == set(range(n))  # 상한 밖 상자의 텍스트도 틀 셀이 흡수한다
-    assert elapsed < 10.0, elapsed  # 회귀 시 5~8초; CI 러너 플레이크를 피하려 넉넉히 둔다
+    def prepare(side):
+        segments = _boxed_grid(0, 0, 1500, 1500)
+        frags = []
+        for r in range(side):
+            for c in range(side):
+                x0, y0 = 10 + c * 21, 10 + r * 21
+                segments += _boxed_grid(x0, y0, x0 + 12, y0 + 12)
+                frags.append(_frag('x', x0 + 1, y0 + 3, len(frags), width=6))
+        return lambda: build_tables(segments, frags, warnings=[])
+
+    outer, = prepare(70)()
+    assert outer.fragment_orders == set(range(70 * 70))  # 상한 밖 상자의 텍스트도 틀 셀이 흡수한다
+    # 상자 625 → 4,900개(7.8배)에 시간은 약 5배다: 표 후보를 페이지당 1,000개로 묶기 때문이다.
+    # 부모 탐색이 후보 수의 제곱이라, 이 상한이 없으면 약 33배가 된다(실측).
+    assert_cpu_scaling(prepare, 25, 70, 12.0)
 
 
 def test_multiple_tables_share_page_budget(monkeypatch):

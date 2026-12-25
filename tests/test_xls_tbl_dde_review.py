@@ -1,7 +1,7 @@
 """Review regressions for BIFF TABLE, ARRAY, and DDE records."""
 import struct
-import time
 
+from conftest import assert_cpu_scaling
 from dochan.utils import safe_xml
 
 from test_xls_formula_extended import formula, namex, record, texts, workbook, xti
@@ -114,30 +114,39 @@ def test_xlsx_deleted_table_inputs_keep_cache():
 
 
 def test_duplicate_table_records_run_under_one_second():
-    body = b''.join(table_formula(26 + i // 200, i % 200, 26, 0)
-                    for i in range(20000))
-    body += table(26, 125, 0, 199, 0x0004, (25, 1), (0xffff, 0))
-    body += table(26, 125, 0, 199, 0x0004, (25, 1), (0xffff, 0)) * 999
-    start = time.monotonic()
-    doc = workbook(b'', body)
-    assert time.monotonic() - start < 5.0  # 고치기 전 15초, 지금 0.2초 — CI 여유
+    # 중복 TABLE 은 무시되므로 중복 개수가 8배여도 시간은 거의 같다(비율 약 1).
+    # 중복마다 셀 2만 개를 다시 쓰던 때(1,000개에 15초)는 비율이 중복 개수를 따라갔다.
+    cells = b''.join(table_formula(26 + i // 200, i % 200, 26, 0)
+                     for i in range(20000))
+    one = table(26, 125, 0, 199, 0x0004, (25, 1), (0xffff, 0))
+
+    def prepare(duplicates):
+        body = cells + one * (1 + duplicates)
+        return lambda: workbook(b'', body)
+
+    assert_cpu_scaling(prepare, 50, 400, 3.0)
+    doc = workbook(b'', cells + one * 1000)
     assert any('duplicate TABLE' in error for error in doc.errors)
 
 
 def test_duplicate_array_records_run_under_one_second():
+    # 중복 ARRAY 도 앵커당 한 번만 적용한다: 중복 개수가 8배여도 시간은 거의 같다(비율 약 1).
     exp = b'\x01' + struct.pack('<HH', 26, 0)
     def array_formula(row, col):
         return record(6, struct.pack('<3H', row, col, 0) + struct.pack('<d', 42)
                       + struct.pack('<HIH', 0, 0, len(exp)) + exp)
-    body = b''.join(array_formula(26 + i // 200, i % 200)
-                    for i in range(20000))
+    cells = b''.join(array_formula(26 + i // 200, i % 200)
+                     for i in range(20000))
     tokens = b'\x1e\x01\x00'
     array = record(0x0221, struct.pack('<HHBBHIH', 26, 125, 0, 199,
                                       0, 0, len(tokens)) + tokens)
-    body += array * 1000
-    start = time.monotonic()
-    doc = workbook(b'', body)
-    assert time.monotonic() - start < 5.0  # 고치기 전 15초, 지금 0.2초 — CI 여유
+
+    def prepare(duplicates):
+        body = cells + array * (1 + duplicates)
+        return lambda: workbook(b'', body)
+
+    assert_cpu_scaling(prepare, 50, 400, 3.0)
+    doc = workbook(b'', cells + array * 1000)
     assert any('duplicate ARRAY' in error for error in doc.errors)
 
 
@@ -152,9 +161,14 @@ def test_repeated_shared_formula_records_are_linear():
         return record(0x04BC, struct.pack('<HHBBBB', first_row, last_row, 1, 200, 0, 0)
                       + struct.pack('<H', len(tokens)) + tokens)
 
-    body = b''.join(exp_formula(row, col) for row in range(1, 101) for col in range(1, 201))
-    body += shrfmla(1, 100)
-    body += (exp_formula(1, 1) + shrfmla(1, 100)) * 100
-    start = time.monotonic()
-    workbook(b'', body)
-    assert time.monotonic() - start < 5.0  # 고치기 전 셀 2만 × 반복 100 이 6~7초
+    cells = b''.join(exp_formula(row, col) for row in range(1, 101) for col in range(1, 201))
+    cells += shrfmla(1, 100)
+    repeat = exp_formula(1, 1) + shrfmla(1, 100)
+
+    def prepare(repeats):
+        body = cells + repeat * repeats
+        return lambda: workbook(b'', body)
+
+    # 같은 앵커의 SHRFMLA 반복은 대기 목록이 비어 있어 거의 공짜다(비율 약 1).
+    # 반복마다 셀 2만 개를 다시 디코드하던 때(100회에 6~7초)는 비율이 반복 횟수를 따라갔다.
+    assert_cpu_scaling(prepare, 10, 80, 3.0)

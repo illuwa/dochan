@@ -115,14 +115,17 @@ def test_text_left_of_the_first_column_is_kept_in_the_first_cell():
 
 
 def test_large_table_detection_stays_fast():
-    import time
+    from conftest import assert_cpu_scaling
 
-    lines = _lines([tuple("r%dc%d" % (r, c) for c in range(20)) for r in range(500)])
-    started = time.perf_counter()
-    table, consumed = detect_text_tables(lines)[0]
-    elapsed = time.perf_counter() - started
+    def prepare(rows):
+        lines = _lines([tuple("r%dc%d" % (r, c) for c in range(20)) for r in range(rows)])
+        return lambda: detect_text_tables(lines)
+
+    table, consumed = prepare(500)()[0]
     assert table.row_count == 500 and table.col_count == 20
-    assert elapsed < 10.0, elapsed  # 회귀(제곱 시간) 시 4초 이상; CI 러너 플레이크를 피하려 넉넉히 둔다
+    # 표 하나의 행 상한(500) 안에서 잰다. 행이 8배면 시간도 약 8배다.
+    # 행마다 앞의 행 전체로 열을 다시 세면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 60, 480, 22.0)
 
 
 def test_space_encoded_at_a_fragment_boundary_is_kept_in_the_cell():

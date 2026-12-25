@@ -1,6 +1,6 @@
 """Regression inputs for the stdlib XML migration review."""
 from io import BytesIO
-from time import perf_counter
+from conftest import assert_cpu_scaling
 import tracemalloc
 
 import pytest
@@ -257,12 +257,16 @@ def test_vml_ignores_non_image_attributes_before_parsing(monkeypatch):
 
 
 def test_vml_unmatched_closes_remain_bounded():
-    source = (b'<xml xmlns:v="urn:schemas-microsoft-com:vml">' + b'<a>' * 250 +
-              b'</missing>' * 100_000 + b'<v:imagedata id="real"/></xml>')
-    started = perf_counter()
-    root = xml.vml_fromstring(source)
+    def prepare(depth, closes=20_000):
+        source = (b'<xml xmlns:v="urn:schemas-microsoft-com:vml">' + b'<a>' * depth +
+                  b'</missing>' * closes + b'<v:imagedata id="real"/></xml>')
+        return lambda: xml.vml_fromstring(source)
+
+    root = prepare(250, 100_000)()
     assert root.find('.//{urn:schemas-microsoft-com:vml}imagedata').get('id') == 'real'
-    assert perf_counter() - started < 3
+    # 짝 없는 닫는 태그 하나의 비용은 열려 있는 요소 수와 무관하다(비율 약 1).
+    # 닫는 태그마다 열린 요소를 모두 훑으면 열린 요소 수를 따라 늘어난다(15 → 240 에서 약 5배).
+    assert_cpu_scaling(prepare, 15, 240, 2.2)
 
 
 def test_vml_fallback_rejects_oversized_part(monkeypatch):

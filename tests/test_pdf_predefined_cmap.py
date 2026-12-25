@@ -1,8 +1,10 @@
 """Encoding CMap의 코드 길이와 CID 대응을 검증한다."""
 import random
-import time
 
-from dochan.pdf.cmap import (MAX_ENCODING_BYTES, parse_encoding_cmap,
+import pytest
+
+from conftest import assert_cpu_ratio, assert_cpu_scaling
+from dochan.pdf.cmap import (MAX_ENCODING_BYTES, _parse_tounicode_python, parse_encoding_cmap,
                              parse_tounicode, predefined_cmap)
 from dochan.pdf.content import ContentTextExtractor, FontInfo, VerticalMetrics
 from dochan.pdf.objects import PDFRef, PDFStream
@@ -170,15 +172,20 @@ def test_one_byte_unicode_space_wins_over_literal_0x20():
 
 
 def test_many_codespaces_have_bounded_lookup_cost():
-    data = (b"10000 begincodespacerange\n" +
-            b"<10000000> <10000000>\n" * 10000 +
-            b"endcodespacerange")
-    cmap = parse_encoding_cmap(data)
-    start = time.monotonic()
-    chunks = list(cmap.iter_codes(b"\xff" * 1000))
+    def prepare(count):
+        data = (b"%d begincodespacerange\n" % count +
+                b"".join(b"<1000%04x> <1000%04x>\n" % (index, index) for index in range(count)) +
+                b"endcodespacerange")
+        cmap = parse_encoding_cmap(data)
+        # 첫 바이트는 선언과 같고 나머지는 어느 선언에도 없다: 가장 오래 찾는 입력이다.
+        return lambda: list(cmap.iter_codes(b"\x10\xff\xff\xff" * 250))
+
+    chunks = prepare(10000)()
     assert len(chunks) == 250
     assert sum(len(raw) for raw, _cid in chunks) == 1000
-    assert time.monotonic() - start < 1.0
+    # 코드 공간은 상한(100개)까지만 색인하므로 찾는 비용은 선언 수와 무관하다(비율 약 1).
+    # 코드마다 선언 전체를 훑으면 선언 수를 따라 약 8배가 된다.
+    assert_cpu_scaling(prepare, 1250, 10000, 3.0)
 
 
 def test_empty_embedded_cmap_preserves_two_byte_tounicode(tmp_path):
@@ -219,11 +226,17 @@ def test_overlapping_cid_and_notdef_ranges_keep_uncovered_values():
         (b"\x00\x41", 9), (b"\x00\x42", 7)]
 
 
-def test_incomplete_blocks_do_not_rescan_entire_tail():
-    source = b"begincidrange " * 10000
-    start = time.monotonic()
-    assert not parse_encoding_cmap(source).codespaces
-    assert time.monotonic() - start < 1.0
+@pytest.mark.parametrize("python_only", [False, True])
+def test_incomplete_blocks_do_not_rescan_entire_tail(python_only):
+    def prepare(count):
+        source = b"begincidrange " * count
+
+        def work():
+            assert not parse_encoding_cmap(source, _python=python_only).codespaces
+        return work
+
+    # 닫히지 않은 begin 이 8배면 시간도 약 8배다. begin 마다 꼬리 전체를 다시 훑으면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 2000, 16000, 22.0)
 
 
 def test_odd_hex_tokens_are_not_accepted_as_encoding_codes():
@@ -275,9 +288,17 @@ def test_linear_tounicode_blocks_preserve_range_precedence():
     source = (b"1 beginbfrange <41> <41> <0041> endbfrange\n"
               b"1 beginbfchar <41> <005A> endbfchar")
     assert parse_tounicode(source).decode(b"A") == "A"
-    start = time.monotonic()
-    parse_tounicode(b"beginbfchar " * 10000)
-    assert time.monotonic() - start < 1.0
+    assert _parse_tounicode_python(source).decode(b"A") == "A"
+
+
+@pytest.mark.parametrize("parse", [parse_tounicode, _parse_tounicode_python])
+def test_unclosed_tounicode_blocks_parse_in_linear_time(parse):
+    def prepare(count):
+        source = b"beginbfchar " * count
+        return lambda: parse(source)
+
+    # 닫히지 않은 begin 이 8배면 시간도 약 8배다. begin 마다 꼬리 전체를 다시 훑으면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 2000, 16000, 22.0)
 
 
 def test_shared_encoding_stream_is_parsed_once(monkeypatch):
@@ -403,16 +424,12 @@ def test_usecmap_chain_shares_one_codespace_index():
                 b"endcodespacerange")
         parent = parse_encoding_cmap(data, parent_cmap=parent)
     single = parse_encoding_cmap(data)  # same shape, no parent chain: the reference cost
-    start = time.monotonic()
-    list(single.iter_codes(b"\xff\xfe" * 10000))
-    baseline = time.monotonic() - start
-    start = time.monotonic()
-    chunks = list(parent.iter_codes(b"\xff\xfe" * 10000))
-    chained = time.monotonic() - start
-    assert sum(len(raw) for raw, _cid in chunks) == 20000
-    # Relative, not absolute: slow CI runners took 3s+ for the single pass. A chain that
-    # re-scanned every level would cost about nine baselines.
-    assert chained < 3 * baseline + 0.5, (chained, baseline)
+    raw = b"\xff\xfe" * 2000
+    assert sum(len(code) for code, _cid in parent.iter_codes(raw)) == 4000
+    # Relative CPU time, not an absolute limit: slow CI runners took 3s+ for a single pass.
+    # A chain that re-scanned every level would cost about nine baselines.
+    assert_cpu_ratio(lambda: list(parent.iter_codes(raw)),
+                     lambda: list(single.iter_codes(raw)), 3.0)
     assert len(parent._boxes) <= 100
 
 

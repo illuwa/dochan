@@ -75,13 +75,31 @@ def test_sbox_matches_brute_force_inverse_and_fips_197_values():
 
 def test_sbox_construction_stays_cheap():
     # S-box 를 역원 전수 탐색으로 만들던 때는 import 마다 약 27ms 였다(전체 import 의 28%).
-    import time
-
+    # 절대 시간 대신 같은 실행에서 잰 전수 탐색(아래)과 비교한다: 장비 속도가 약분된다.
+    from conftest import assert_cpu_ratio
     from dochan.utils import aes
 
-    best = float("inf")
-    for _ in range(5):
-        start = time.perf_counter()
-        aes._build_sbox()
-        best = min(best, time.perf_counter() - start)
-    assert best < 0.005, best
+    def gf_mul(a, b):
+        product = 0
+        for _ in range(8):
+            if b & 1:
+                product ^= a
+            high = a & 0x80
+            a = (a << 1) & 0xFF
+            if high:
+                a ^= 0x1B
+            b >>= 1
+        return product
+
+    def exhaustive_inverses():
+        inverse = [0] * 256
+        for x in range(1, 256):
+            for y in range(1, 256):
+                if gf_mul(x, y) == 1:
+                    inverse[x] = y
+                    break
+        return inverse
+
+    inverse = exhaustive_inverses()
+    assert all(gf_mul(x, inverse[x]) == 1 for x in range(1, 256))
+    assert_cpu_ratio(aes._build_sbox, exhaustive_inverses, 0.2)

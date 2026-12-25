@@ -405,13 +405,20 @@ def test_endnote_character_budget_warns_and_preserves_body(monkeypatch):
 
 
 def test_chapter_toc_whitespace_is_linear():
-    import time
-    drafts = chapter_pages()
-    drafts[0].groups[0].insert(1, assemble_lines([
-        fragment("A" + " " * 16000 + "B", 40, 670, 10, 20)])[0])
-    started = time.monotonic()
-    assert detect_endnotes(drafts, {}, 1) == 3
-    assert time.monotonic() - started < .5
+    from conftest import assert_cpu_scaling
+
+    def prepare(spaces):
+        line = assemble_lines([fragment("A" + " " * spaces + "B", 40, 670, 10, 20)])[0]
+
+        def work():
+            drafts = chapter_pages()  # detect_endnotes 가 쪽 초안을 고치므로 매번 새로 만든다
+            drafts[0].groups[0].insert(1, line)
+            assert detect_endnotes(drafts, {}, 1) == 3
+        return work
+
+    # 공백이 8배여도 시간은 많아야 약 8배다(고정 비용 때문에 실제로는 더 작다).
+    # 공백 구간을 역추적하는 정규식이면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 8000, 64000, 22.0)
 
 
 def test_chapter_endnotes_include_smaller_continuation_in_body_column():

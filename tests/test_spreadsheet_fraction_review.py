@@ -6,7 +6,7 @@ import random
 import re
 from fractions import Fraction
 from pathlib import Path
-from time import perf_counter
+from conftest import assert_cpu_scaling
 
 import pytest
 
@@ -145,22 +145,22 @@ def test_fraction_fuzz_reaches_token_path_and_public_length_limit():
         rendered = formatter._format_cell_value("1.50", '[Red]# ?/?"' + literal + '"')
         assert isinstance(rendered, str)
     assert formatter.calls == 1000
-    short = '[Red]' + '#\\:' * 20 + '# ?/?'
     long = '[Red]' + '#\\:' * 48 + '# ?/?'
     assert len(long) <= 255
-    def best_time(fmt):
-        # 한 번의 스케줄링 지연이 비율을 흔들지 않도록 여러 번 재서 최솟값을 쓴다.
-        best = None
-        for _ in range(7):
-            start = perf_counter()
-            for _ in range(200):
-                formatter._format_cell_value("1.5", fmt)
-            elapsed = perf_counter() - start
-            best = elapsed if best is None or elapsed < best else best
-        return best
 
-    # 길이는 약 2.2배이므로 선형이면 비율이 2 안팎이다. 절대 시간 상한 없이 상대 비율만 본다.
-    assert best_time(long) < best_time(short) * 4
+    def prepare(escapes):
+        fmt = '[Red]' + '#\\:' * escapes + '# ?/?'
+
+        def work():
+            for _ in range(300):
+                formatter._format_cell_value("1.5", fmt)
+        return work
+
+    # 서식 길이 상한(255자) 안에서 잴 수 있는 가장 넓은 간격이다. 이스케이프 6개 → 48개는
+    # 길이로 약 5.5배지만 호출마다 드는 고정 비용이 있어 선형이면 비율이 약 3 이다.
+    # 이 길이에서는 제곱 시간도 고정 비용에 묻히므로, 여기서 막는 것은 길이의 세제곱 이상으로
+    # 불어나는 경로(역추적 정규식 등, 세제곱이면 약 19)다. 길이 상한 자체는 바로 아래 단언이 확인한다.
+    assert_cpu_scaling(prepare, 6, 48, 8.0)
     assert formatter._format_cell_value("1.5", long + "#" * 256) == "1.5"
 
 

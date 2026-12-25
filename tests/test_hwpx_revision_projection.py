@@ -2,10 +2,11 @@
 
 import collections
 import hashlib
-import time
 from pathlib import Path
 
 import pytest
+
+from conftest import assert_cpu_scaling
 
 from dochan.hwpx.revisions import RevisionProjector
 from dochan.hwpx import revisions
@@ -201,12 +202,15 @@ def test_many_table_cell_flows_merge_linearly():
     cell = ('<hp:tc><hp:subList><hp:p><hp:run><hp:t>a<hp:deleteBegin Id="1" TcId="2"/>b'
             '<hp:deleteEnd Id="1" TcId="2" paraend="1"/></hp:t></hp:run></hp:p>'
             '<hp:p><hp:run><hp:t>c</hp:t></hp:run></hp:p></hp:subList></hp:tc>')
-    body = '<hp:p><hp:run><hp:tbl><hp:tr>' + cell * 4000 + '</hp:tr></hp:tbl></hp:run></hp:p>'
-    started = time.perf_counter()
-    root, errors = project(body, 'final')
-    assert time.perf_counter() - started < 5.0
+    def prepare(cells):
+        body = '<hp:p><hp:run><hp:tbl><hp:tr>' + cell * cells + '</hp:tr></hp:tbl></hp:run></hp:p>'
+        return lambda: project(body, 'final')
+
+    root, errors = prepare(4000)()
     assert para_texts(root)[1:4] == ['ac', 'ac', 'ac']
     assert not errors
+    # 셀이 8배면 시간도 약 8배다. 셀마다 구역의 모든 문단을 후보로 훑으면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 500, 4000, 22.0)
 
 
 def test_suppressed_object_children_do_not_keep_stale_parents():

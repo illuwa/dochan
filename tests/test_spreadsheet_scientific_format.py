@@ -46,18 +46,19 @@ def test_unterminated_scientific_quote_falls_back_to_raw_value(value, fmt):
 
 
 def test_scientific_marker_scans_long_literal_linearly():
-    from time import perf_counter
+    from conftest import assert_cpu_scaling
 
     formatter = SpreadsheetNumberFormatter()
-    short = "E+" * 20000 + "0"
-    long = "E+" * 40000 + "0"
-    start = perf_counter()
-    assert formatter._scientific_marker(short) is None
-    short_time = perf_counter() - start
-    start = perf_counter()
-    assert formatter._scientific_marker(long) is None
-    long_time = perf_counter() - start
-    assert long_time < max(short_time * 3.5, 0.5)
+
+    def prepare(markers):
+        section = "E+" * markers + "0"
+
+        def work():
+            assert formatter._scientific_marker(section) is None
+        return work
+
+    # 표식 후보가 8배면 시간도 약 8배다. 후보마다 앞뒤 자리 기호를 다시 찾으면 약 64배가 된다.
+    assert_cpu_scaling(prepare, 20_000, 160_000, 22.0)
 
 
 @pytest.mark.parametrize("value, fmt, expected", [

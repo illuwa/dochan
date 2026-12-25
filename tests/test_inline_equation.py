@@ -348,31 +348,50 @@ def test_cell_equation_pipe_is_escaped_once():
 
 
 def test_hwpx_ctrl_equations_merge_in_linear_time(tmp_path):
-    """Measure N/2N scaling: an absolute 6s limit failed on a slow CI runner.
+    """Scaling check: 8x the equations must cost about 8x, not the square of it.
 
-    Warm the parser first, then compare median timings to tolerate scheduling
-    noise while rejecting the former quadratic scan of preceding runs.
+    Earlier forms of this test flaked on slow shared CI runners: first an absolute 6 s
+    limit, then a wall-clock N/2N ratio of medians with limit 3.0 (linear 2, quadratic 4),
+    which read 3.16 on a macos-15-intel runner whose 60,000-equation run was slowed by
+    more than its 30,000-equation one.
+
+    The measurement is now built to be indifferent to the machine:
+    - CPU time of this process, not wall-clock time, so other jobs on the runner do not count;
+    - the best of three runs per size, the usual estimate of the undisturbed cost;
+    - sizes small enough (largest 20,000) to stay clear of memory pressure;
+    - an 8x spread, so linear (8) and the former quadratic scan of preceding runs
+      (about 33, measured by restoring that scan) lie a factor of two on either side
+      of the limit, instead of 1.5 and 1.33;
+    - one full re-measurement before failing, which a real regression fails as well.
     """
-    import statistics
+    import gc
     import time
 
-    count = 30_000
+    small, large, limit = 2_500, 20_000, 16.0
     equation = ('<hp:ctrl><hp:equation><hp:pos treatAsChar="1"/>'
                 '<hp:script>x</hp:script></hp:equation></hp:ctrl>')
 
     def measure(size):
-        start = time.perf_counter()
+        gc.collect()
+        start = time.process_time()
         doc = _hwpx(tmp_path, '<hp:p><hp:run><hp:t>A</hp:t></hp:run>'
                     + equation * size + '</hp:p>')
-        elapsed = time.perf_counter() - start
+        elapsed = time.process_time() - start
         para = doc.sections[0].elements[0]
         assert sum(run.equation is not None for run in para.runs) == size
         return elapsed
 
-    measure(1_000)
-    timings = {count: [], 2 * count: []}
-    for sizes in ((count, 2 * count), (2 * count, count), (count, 2 * count)):
-        for size in sizes:
-            timings[size].append(measure(size))
-    ratio = statistics.median(timings[2 * count]) / statistics.median(timings[count])
-    assert ratio <= 3.0, f"N/2N timings: {timings}; ratio={ratio:.3f}"
+    def best_ratio():
+        timings = {small: [], large: []}
+        for _ in range(3):
+            for size in (small, large):
+                timings[size].append(measure(size))
+        return min(timings[large]) / min(timings[small]), timings
+
+    measure(1_000)  # warm the parser before timing
+    ratio, timings = best_ratio()
+    attempts = [(round(ratio, 3), timings)]
+    if ratio > limit:
+        ratio, timings = best_ratio()
+        attempts.append((round(ratio, 3), timings))
+    assert ratio <= limit, f"CPU time for {small} and {large} equations (ratio limit {limit}): {attempts}"

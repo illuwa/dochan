@@ -71,6 +71,32 @@ PATCH release.
    An existing release is left unchanged; never re-push a tag or re-run a tag workflow just to fix the notes
    (edit the release with `gh release edit` instead).
 
+## Rehearsing the tag-only jobs
+
+The artifact download in the `publish` job and the whole `github-release` job only run on a release tag, so pull
+request and `main` CI never exercise them. After changing an action pin or either of those jobs, rehearse them with
+the manually started `.github/workflows/release-rehearsal.yml` before the next tag:
+
+```bash
+gh workflow run release-rehearsal.yml -f version=1.24.0   # any version already on PyPI
+gh run watch "$(gh run list --workflow release-rehearsal.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+Add `--ref <branch>` to rehearse a branch (the workflow file itself must already exist on `main`). The rehearsal
+cannot publish: it has no PyPI token, no publish step and no deployment environment. It
+
+- fetches the files of the given published version from PyPI (`scripts/rehearsal_fetch.py`, sha256 checked), uploads
+  the four platform wheels from the real runner types and downloads them with the publish job's settings, then requires
+  `dist` to be byte-identical to PyPI and runs `verify_accel_wheel.py --release-dir` and `twine check`;
+- creates a temporary tag `release-rehearsal-<run id>` (never a `v…` name: the release trigger glob
+  `v[0-9]*.[0-9]*.[0-9]*` also matches names such as `v0.0.0-rehearsal`) and a **draft** release on it from the
+  CHANGELOG section, checks the body, the "already exists" skip and the `--verify-tag` refusal, then deletes both.
+
+What only a real tag still proves: the `if:` condition and `needs: [publish]` wiring of `github-release`, a
+non-draft release, and `verify_release_version.py` against the tag. Check the `Create GitHub Release` job and the
+release list after each tag run. If a run is cancelled midway, delete a leftover `release-rehearsal-*` tag or draft by
+hand.
+
 ## Dependency audit exceptions
 
 The `Security gates` job fails on every `pip-audit` finding except those listed in

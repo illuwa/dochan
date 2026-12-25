@@ -217,3 +217,29 @@ def test_github_release_follows_publication_with_its_own_write_permission():
     assert "scripts/extract_release_notes.py" in release
     assert "gh release create" in release and "--verify-tag" in release
     assert "release notes" in _read("RELEASING.md").lower()
+
+
+def test_release_rehearsal_cannot_publish_and_mirrors_the_release_pins():
+    release = _read(".github/workflows/pypi-release.yml")
+    rehearsal = _read(".github/workflows/release-rehearsal.yml")
+    triggers = rehearsal.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0]
+
+    # Manual runs only: no push, tag or pull_request trigger may ever start it.
+    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["workflow_dispatch"]
+    for forbidden in ("PYPI_API_TOKEN", "gh-action-pypi-publish", "environment:", "twine upload", "secrets."):
+        assert forbidden not in rehearsal
+    # The rehearsal tag must never match the release trigger glob v[0-9]*.[0-9]*.[0-9]*.
+    assert 'REHEARSAL_TAG: "release-rehearsal-${{ github.run_id }}"' in rehearsal
+    assert "--draft" in rehearsal and "--verify-tag" in rehearsal
+
+    def pins(text):
+        return dict(re.findall(r"uses:\s*(actions/[\w-]+)@([0-9a-f]{40})", text))
+
+    rehearsal_pins = pins(rehearsal)
+    assert set(rehearsal_pins) == {
+        "actions/checkout", "actions/setup-python", "actions/upload-artifact", "actions/download-artifact",
+    }
+    assert all(pins(release)[name] == sha for name, sha in rehearsal_pins.items())
+    download = "pattern: wheels-*\n          merge-multiple: true\n          path: dist\n"
+    assert download in release and download in rehearsal
+    assert "release-rehearsal.yml" in _read("RELEASING.md")

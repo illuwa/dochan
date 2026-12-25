@@ -11,6 +11,8 @@
   Pillow 13.0.0(CVE-2026-137940, ImageMath 정수 나눗셈) 한 건이다.
 - CI 의 GitHub 액션 핀을 Node.js 24 대응판으로 올렸다(checkout 7.0.1, setup-python 7.1.0, upload-artifact 7.0.2,
   download-artifact 8.0.2). Node.js 20 지원 종료 경고가 사라진다.
+- 태그에서만 도는 단계(게시 작업의 산출물 내려받기, GitHub Release 생성)를 수동 실행 워크플로
+  `release-rehearsal.yml` 로 미리 검증할 수 있다. PyPI 에 이미 있는 파일과 초안 Release 만 쓰며 아무것도 게시하지 않는다.
 
 ## [1.24.0] - 2026-12-24
 

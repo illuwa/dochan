@@ -35,6 +35,18 @@ def _corpus(tmp_path, hwpx=True, docx=True):
     return corpus
 
 
+@pytest.fixture(scope="module")
+def source_tree(tmp_path_factory):
+    """체크아웃을 복사한 트리.
+
+    휠 검증 작업은 체크아웃의 dochan 을 불러오면 설치된 휠로 돌려 놓는다. 체크아웃을 그대로 트리로
+    넘기면 스크립트가 "다른 dochan 을 불러옴" 으로 멈추므로, 테스트는 복사본을 비교한다.
+    """
+    tree = tmp_path_factory.mktemp("tree")
+    shutil.copytree(REPO / "dochan", tree / "dochan", ignore=shutil.ignore_patterns("__pycache__"))
+    return tree
+
+
 def _run(tmp_path, corpus, base, head, *extra):
     output = tmp_path / "result.json"
     code = tool.main([str(corpus), "--base", str(base), "--head", str(head), "--workers", "1",
@@ -42,9 +54,9 @@ def _run(tmp_path, corpus, base, head, *extra):
     return code, json.loads(output.read_text(encoding="utf-8"))
 
 
-def _changed_tree(tmp_path):
+def _changed_tree(tmp_path, source_tree):
     tree = tmp_path / "changed"
-    shutil.copytree(REPO / "dochan", tree / "dochan", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(source_tree / "dochan", tree / "dochan")
     target = tree / "dochan" / "utils" / "zip_salvage.py"
     source = target.read_text(encoding="utf-8")
     assert source.count("개를 복구함'") == 2
@@ -103,8 +115,8 @@ def test_tree_argument_extracts_a_git_revision(tmp_path):
         tool.resolve_tree("no-such-revision", repo, work, "head")
 
 
-def test_identical_trees_match_and_both_call_sites_are_reached(tmp_path):
-    code, report = _run(tmp_path, _corpus(tmp_path), REPO, REPO, "--chunk-size", "257")
+def test_identical_trees_match_and_both_call_sites_are_reached(tmp_path, source_tree):
+    code, report = _run(tmp_path, _corpus(tmp_path), source_tree, source_tree, "--chunk-size", "257")
     assert code == 0
     assert report["files"] == 2 and report["items"] == 12
     assert [run["chunk_size"] for run in report["runs"]] == [0, 0, 257]
@@ -113,7 +125,7 @@ def test_identical_trees_match_and_both_call_sites_are_reached(tmp_path):
         safe_xml.CHUNK_SIZE, safe_xml.CHUNK_SIZE, 257]
     for run in report["runs"]:
         assert run["hash_randomization"] == 0  # PYTHONHASHSEED=0 으로 띄운 자식만 0 이다
-        assert Path(run["dochan"]).resolve() == (REPO / "dochan").resolve()
+        assert Path(run["dochan"]) == (source_tree / "dochan").resolve()
         assert run["calls"]["_prove_hwpx"]["calls"] > 0
         assert run["calls"]["_prove_hwpx"]["events"] > 0
         assert run["calls"]["_has_relationship_refs"]["calls"] > 0
@@ -125,20 +137,20 @@ def test_identical_trees_match_and_both_call_sites_are_reached(tmp_path):
     assert report["problems"] == []
 
 
-def test_a_changed_tree_is_reported_as_different(tmp_path):
-    code, report = _run(tmp_path, _corpus(tmp_path), REPO, _changed_tree(tmp_path))
+def test_a_changed_tree_is_reported_as_different(tmp_path, source_tree):
+    code, report = _run(tmp_path, _corpus(tmp_path), source_tree, _changed_tree(tmp_path, source_tree))
     assert code == 1
     assert report["comparisons"][0]["differences"] > 0
     assert report["differences"][0]["base"] != report["differences"][0]["head"]
     assert any("차이" in problem for problem in report["problems"])
 
 
-def test_an_unreached_call_site_fails_unless_allowed(tmp_path):
+def test_an_unreached_call_site_fails_unless_allowed(tmp_path, source_tree):
     corpus = _corpus(tmp_path, hwpx=False)
-    code, report = _run(tmp_path, corpus, REPO, REPO)
+    code, report = _run(tmp_path, corpus, source_tree, source_tree)
     assert code == 1
     assert any("_prove_hwpx" in problem for problem in report["problems"])
-    code, report = _run(tmp_path, corpus, REPO, REPO, "--allow-unreached")
+    code, report = _run(tmp_path, corpus, source_tree, source_tree, "--allow-unreached")
     assert code == 0 and report["problems"] == []
 
 

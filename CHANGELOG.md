@@ -11,6 +11,13 @@
   0.82초에서 0.14초로 줄었고(한 번에 넘기는 `fromstring` 의 6.7배 → 1.1배), 일반 시트의 속도와 출력은
   그대로다(공개 XLSX·XLSM 370개의 Markdown·JSON 해시 동일).
 
+### 검증 도구
+
+- `scripts/compare_zip_salvage_trees.py` 를 추가했다. 두 커밋의 소스 트리를 뽑아 공개 ZIP 문서를 여섯 위치에서
+  자른 표본을 양쪽에 넣고 출력 해시와 진단을 건별로 대조한다. `zip_salvage` 의 `iterparse` 호출부가 실제로
+  불렸는지 세고, 읽기 조각 크기를 바꿔 돌릴 수 있다. 위 XML 스트리밍 수정은 이 도구로 5,578개 문서 33,268건에서
+  차이 0건을 확인했다(사용법은 `docs/VALIDATION.md`).
+
 ### 릴리스 절차
 
 - 태그 워크플로가 PyPI 게시 뒤 CHANGELOG 의 해당 버전 구역으로 GitHub Release 를 만든다. 1.24.0 은 PyPI 에만

@@ -164,7 +164,6 @@ def test_rescan_discards_eager_cache():
     assert pdf._objstm_parsed == {}
 
 
-_OVERLONG_PAIR = b'1' * 5000 + b' ' + b'9' * 20 + b' '
 _FRESH_PROCESS = '''
 import struct, sys
 from dochan.pdf import objects

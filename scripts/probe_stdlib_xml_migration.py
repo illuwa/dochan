@@ -7,7 +7,7 @@
 
 import argparse
 import contextlib
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import replace
 import hashlib
 import io
 import json
@@ -174,35 +174,6 @@ def streaming_probe(path, source, output):
     result["peak_rss_platform_units"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     Path(output).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
-
-
-def model_digest(value):
-    """문자열 반복을 확장하지 않고 모델 전체 필드와 순서를 비교한다.
-
-    출력 바이트의 검증을 대신하지 않는다. 큰 반복 문자열 문서의 구조를
-    보조 검증할 때만 쓰며, 동일한 문자열의 해시는 한 번만 계산한다.
-    """
-    strings = {}
-
-    def visit(item):
-        if isinstance(item, str):
-            if item not in strings:
-                strings[item] = {"string_sha256": digest(item), "characters": len(item)}
-            return strings[item]
-        if isinstance(item, bytes):
-            return {"bytes_sha256": hashlib.sha256(item).hexdigest(), "bytes": len(item)}
-        if is_dataclass(item):
-            return {"type": type(item).__name__,
-                    "fields": {field.name: visit(getattr(item, field.name)) for field in fields(item)}}
-        if isinstance(item, dict):
-            return {key: visit(child) for key, child in item.items()}
-        if isinstance(item, (list, tuple)):
-            return [visit(child) for child in item]
-        return item
-
-    normalized = visit(value)
-    return {"sha256": digest(json.dumps(normalized, ensure_ascii=False, sort_keys=True)),
-            "unique_strings": len(strings)}
 
 
 def _convert(task):

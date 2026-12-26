@@ -89,7 +89,6 @@ class Dochan:
             if not self._is_plain_hwpx():
                 raise ValueError("include_assets=False is supported only for HWPX packages")
         self.doc = Document()
-        self._ocr = ocr
         self._pdf_text_tables = pdf_text_tables
         self._include_assets = include_assets
         self._revision_mode = revision_mode

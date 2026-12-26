@@ -391,25 +391,6 @@ def cached_rows(root):
     return rows
 
 
-def visible_text_nodes(root):
-    """AlternateContent의 한 갈래를 원시 XML 순서로 읽고 삭제 이력을 제외한다."""
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.tag in {'{%s}del' % NS['w'], '{%s}moveFrom' % NS['w']}:
-            continue
-        if node.tag == '{%s}AlternateContent' % NS['mc']:
-            choice = node.find('mc:Choice', NS)
-            if choice is None:
-                choice = node.find('mc:Fallback', NS)
-            if choice is not None:
-                stack.append(choice)
-            continue
-        if node.tag == '{%s}t' % NS['w'] and (node.text or '').strip():
-            yield node.text
-        stack.extend(reversed(list(node)))
-
-
 def align_tokens(expected, actual):
     """공백만 정규화하고 삽입·삭제·대체를 모두 분모에 포함한다."""
     expected = re.findall(r'\w+|[^\w\s]', expected, re.UNICODE)

@@ -734,10 +734,6 @@ def _decode_header_footer_text(text: str) -> str:
     return re.sub(r"\s+", " ", decoded).strip()
 
 
-def _parse_sst(data: bytes) -> List[str]:
-    return _parse_sst_segments([data])
-
-
 class _SegmentReader:
     def __init__(self, segments: List[bytes]):
         self.segments = segments
@@ -1827,10 +1823,6 @@ def _formula_exp_anchor(record_data: bytes) -> Optional[Tuple[int, int]]:
 def _decode_shared_formula(record_data: bytes) -> str:
     tokens, extra_data = _shared_formula_data(record_data)
     return _decode_formula_token_stream(tokens, extra_data=extra_data)
-
-
-def _shared_formula_tokens(record_data: bytes) -> bytes:
-    return _shared_formula_data(record_data)[0]
 
 
 def _shared_formula_data(record_data: bytes) -> Tuple[bytes, bytes]:

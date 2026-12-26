@@ -37,11 +37,6 @@ def para_text_payload(text: str) -> bytes:
     return text.encode("utf-16-le") + struct.pack("<H", 13)  # 13 = 문단 끝
 
 
-def simple_paragraph(text: str, level: int = 0) -> bytes:
-    return (rec(HWPTAG_PARA_HEADER, level, bytes(22)) +
-            rec(HWPTAG_PARA_TEXT, level + 1, para_text_payload(text)))
-
-
 def gso_ctrl_payload(description: str = "") -> bytes:
     """개체 공통 속성(표 70): ctrlId(4)+속성(4)+오프셋(8)+크기(8)+z(4)
     +여백(8)+인스턴스ID(4)+쪽나눔방지(4) = 44바이트, 이어서 설명문."""

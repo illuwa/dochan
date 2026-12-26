@@ -11,6 +11,15 @@
   0.82초에서 0.14초로 줄었고(한 번에 넘기는 `fromstring` 의 6.7배 → 1.1배), 일반 시트의 속도와 출력은
   그대로다(공개 XLSX·XLSM 370개의 Markdown·JSON 해시 동일).
 
+### 변경 (내부 정리 — 출력 변화 없음)
+
+- **쓰이지 않는 코드 제거**: 저장소 어디에서도 참조되지 않는 비공개 정의를 지웠다. HWPX 파서의
+  `_resolve_manifest_part`·`_SectionCountExceeded` 와 쓰기만 하고 읽지 않던 속성 네 개, DOCX 리더의
+  `_textbox_texts`·`_outermost_textbox_contents`·`_run_comment_reference_ids`·`_referenced_run_style` 과
+  어디서도 읽지 않던 문자 스타일 표, XLS 의 `_parse_sst`·`_shared_formula_tokens`, `Dochan` 의 `_ocr` 속성,
+  그리고 테스트와 검증 스크립트의 쓰이지 않는 함수·상수 여덟 개다. 공개 이름과 형식 명세 표(`HWPTAG_*`·`CTRL_*`)는
+  그대로 두었다. 공개 HWPX·DOCX·DOCM·XLS 5,476개의 Markdown·JSON·진단 해시가 변경 전후 같다.
+
 ### 검증 도구
 
 - `scripts/compare_zip_salvage_trees.py` 를 추가했다. 두 커밋의 소스 트리를 뽑아 공개 ZIP 문서를 여섯 위치에서

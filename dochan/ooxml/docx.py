@@ -267,7 +267,7 @@ class DOCXReader:
                 self._record_embedded_relationship_assets(package)
                 self._paragraph_styles = self._read_paragraph_styles(package)
                 self._chart_parts = self._read_chart_parts(package)
-                self._run_styles = self._read_run_styles(package)
+                self._read_run_styles(package)
                 numbering = self._read_numbering(package)
                 self._numbering = numbering
                 self._notes = {
@@ -927,16 +927,15 @@ class DOCXReader:
             styles[style_id] = based_on
         return styles
 
-    def _read_run_styles(self, package: OOXMLPackage) -> Dict[str, _RunStyle]:
+    def _read_run_styles(self, package: OOXMLPackage) -> None:
         self._style_definitions = {}
         self._default_paragraph_style = ""
         self._default_run_style = _RunStyle()
         if not package.exists("word/styles.xml"):
-            return {}
+            return
         root = package.read_xml_part("word/styles.xml")
         self._default_run_style = self._run_style_from_rpr(
             root.find("w:docDefaults/w:rPrDefault/w:rPr", namespaces=NS))
-        styles = {}
         for style in root.findall("w:style", namespaces=NS):
             kind = _w_attr(style, "type")
             style_id = _w_attr(style, "styleId")
@@ -947,9 +946,6 @@ class DOCXReader:
                 _w_attr(style.find("w:basedOn", namespaces=NS), "val"), r_pr)
             if kind == "paragraph" and _w_attr(style, "default") in {"1", "true", "on"}:
                 self._default_paragraph_style = style_id
-            if kind == "character":
-                styles[style_id] = self._run_style_from_rpr(r_pr)
-        return styles
 
     def _inherited_run_style(self, r_elem, r_pr):
         style = replace(getattr(self, "_default_run_style", _RunStyle()))
@@ -1618,13 +1614,6 @@ class DOCXReader:
                 current.text = " " + current.text
         return bookmarks + runs
 
-    def _run_comment_reference_ids(self, r_elem) -> set:
-        return {
-            _w_attr(reference, "id")
-            for reference in r_elem.findall("w:commentReference", namespaces=NS)
-            if _w_attr(reference, "id")
-        }
-
     def _hyperlink_target(self, hyperlink_elem) -> str:
         rel_id = _r_attr(hyperlink_elem, "id")
         target = getattr(self, "_active_relationships", {}).get(rel_id, "")
@@ -1857,26 +1846,6 @@ class DOCXReader:
                 continue
             stack.extend(reversed(list(node)))
 
-    def _textbox_texts(self, elem, depth: int = 0) -> List[str]:
-        search_root = self._alternate_content_preferred_child(elem)
-        textboxes = self._outermost_textbox_contents(search_root)
-        if not textboxes or not self._structure_depth_allowed(depth):
-            return []
-        texts = []
-        anchored = search_root.find(".//wp:anchor", namespaces=NS) is not None
-        for textbox in textboxes:
-            paragraph_texts = []
-            for p_elem, paragraph_depth in self._textbox_paragraphs(textbox, depth):
-                text = "".join(
-                    run.text for run in self._parse_runs(p_elem, paragraph_depth)
-                ).strip()
-                if text:
-                    paragraph_texts.append(text)
-            if paragraph_texts:
-                text = "\n".join(paragraph_texts)
-                texts.append(f"{text}\n" if anchored else text)
-        return texts
-
     def _textbox_paragraphs(self, container, depth, include_tables=False):
         if not self._structure_depth_allowed(depth):
             return
@@ -1892,22 +1861,6 @@ class DOCXReader:
             elif child.tag == f"{{{MC_NS}}}AlternateContent":
                 yield from self._textbox_paragraphs(
                     self._alternate_content_preferred_child(child), depth + 1, include_tables)
-
-    def _outermost_textbox_contents(self, elem) -> List[object]:
-        textboxes = []
-        stack = [elem]
-        while stack:
-            current = stack.pop()
-            if current.tag == f"{{{W_NS}}}txbxContent":
-                textboxes.append(current)
-                continue
-            if current.tag == f"{{{MC_NS}}}AlternateContent":
-                preferred = self._alternate_content_preferred_child(current)
-                if preferred is not current:
-                    stack.append(preferred)
-                    continue
-            stack.extend(reversed(list(current)))
-        return textboxes
 
     def _alternate_content_preferred_child(self, elem):
         if elem.tag != f"{{{MC_NS}}}AlternateContent":
@@ -1928,10 +1881,6 @@ class DOCXReader:
         if checked is not None and value == "":
             value = "1"
         return "[x]" if str(value).lower() in {"1", "true", "on", "yes"} else "[ ]"
-
-    def _referenced_run_style(self, r_pr) -> _RunStyle:
-        style_id = _w_attr(r_pr.find("w:rStyle", namespaces=NS), "val")
-        return getattr(self, "_run_styles", {}).get(style_id, _RunStyle())
 
     def _equations_in(self, elem, include_self: bool = False) -> List[Equation]:
         """활성 수식 갈래만 제한된 깊이로 읽는다. 문단 뒤 재검색하지 않는다."""

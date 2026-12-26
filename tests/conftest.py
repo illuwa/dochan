@@ -130,11 +130,6 @@ def _cpu_time_per_call(work):
             return elapsed / calls
 
 
-def best_cpu_time(work, repeats=3):
-    """`work()` 한 번의 CPU 시간(초)을 `repeats` 번 잰 최솟값."""
-    return min(_cpu_time_per_call(work) for _ in range(repeats))
-
-
 def cpu_scaling_ratio(prepare, small, large, repeats=3):
     """`prepare(size)()` 의 CPU 시간이 small → large 에서 몇 배가 되는지와 측정값.
 

@@ -96,9 +96,6 @@ MAX_DOCUMENT_CHART_POINTS = 200_000
 MAX_DOCUMENT_CHART_CELLS = 200_000
 
 
-class _SectionCountExceeded(ValueError):
-    pass
-
 # Safe XML parser (XXE protection)
 _safe_xml_parser = etree.XMLParser(resolve_entities=False, no_network=True)
 
@@ -190,10 +187,6 @@ class HWPXParser:
         self._body_tail = StringIO()
         self._body_tail_run = None
         self._part_name_map = {}  # normalized package path -> ZIP entry name
-        self._bin_data_map = {}  # exact binary reference -> ZIP entry name
-        self._ambiguous_bin_ids = set()
-        self._explicit_bin_ids = set()
-        self._reported_ambiguous_bin_ids = set()
         self._table_cells_remaining = MAX_TABLE_CELLS
         self._table_cell_budget_exhausted = False
         self._chart_archive = None
@@ -727,38 +720,6 @@ class HWPXParser:
         ))
 
     # ── 섹션 ──
-
-    def _resolve_manifest_part(self, manifest_name: str, href: str):
-        """Resolve a manifest href to one normalized archive part name."""
-        href = href.strip()
-        if not href or href.replace('\\', '/').startswith('/'):
-            return None
-
-        candidates = []
-        try:
-            candidates.append(_normalize_part_name(href))
-        except ValueError:
-            pass
-        manifest_dir = posixpath.dirname(manifest_name)
-        if manifest_dir:
-            try:
-                candidates.append(
-                    _normalize_part_name(posixpath.join(manifest_dir, href))
-                )
-            except ValueError:
-                pass
-        if not href.replace('\\', '/').startswith('Contents/'):
-            try:
-                candidates.append(
-                    _normalize_part_name(posixpath.join('Contents', href))
-                )
-            except ValueError:
-                pass
-
-        for candidate in dict.fromkeys(candidates):
-            if candidate in self._part_name_map:
-                return candidate
-        return None
 
     def _parse_section_xml(self, xml_data: bytes, *, part_name: str = "section") -> Section:
         """섹션 XML → Section 모델"""

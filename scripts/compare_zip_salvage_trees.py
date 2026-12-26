@@ -1,13 +1,13 @@
 """두 소스 트리가 손상된 ZIP 문서를 똑같이 처리하는지 공개 코퍼스로 대조한다.
 
 python -m scripts.compare_zip_salvage_trees corpus --base d676ed3 --head HEAD
-python -m scripts.compare_zip_salvage_trees corpus --base d676ed3 --head HEAD \
-    --chunk-size 4096 --chunk-size 257 --output result.json
-python -m scripts.compare_zip_salvage_trees corpus --base d676ed3 --head HEAD --python /path/to/python3.12
+python -m scripts.compare_zip_salvage_trees corpus --base d676ed3 --head HEAD --chunk-size 4096 --chunk-size 257
+python -m scripts.compare_zip_salvage_trees corpus --base d676ed3 --head HEAD --python /path/to/python3.12 --output result.json
 
 XML 읽기 경로(safe_xml)나 ZIP 복구(zip_salvage)를 고친 뒤, 고치기 전 커밋과 출력이 같은지 확인할 때 쓴다.
 --base·--head 는 git 리비전이나 dochan/ 을 담은 디렉터리다. 리비전은 git archive 로 임시 폴더에 뽑으므로
-작업 트리를 건드리지 않는다.
+작업 트리를 건드리지 않는다. 그렇게 뽑은 트리에는 빌드한 가속 모듈(.so)이 없어 리비전끼리는 순수 파이썬
+경로를 비교한다. 리비전과 작업 디렉터리를 섞으면 한쪽만 가속 모듈을 쓴다.
 
 표본은 scripts.probe_zip_salvage 와 같은 공개 root 의 DOCX·PPTX·XLSX·HWPX 다. 정상 문서는 여섯 위치(중앙
 디렉터리 시작·중간, 마지막 로컬 항목 중간, 길이의 30·60·90%)에서 메모리로 잘라 형식별 리더에 넣고, 원래
@@ -29,6 +29,7 @@ import argparse
 import hashlib
 import io
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
@@ -38,6 +39,8 @@ import time
 import zipfile
 from collections import Counter
 from pathlib import Path
+
+from scripts.probe_zip_salvage import MAX_INPUT, PUBLIC_ROOTS, cut_offsets, discover_public
 
 REPO = Path(__file__).resolve().parents[1]
 REQUIRED_CALLERS = ("_has_relationship_refs", "_prove_hwpx")
@@ -49,8 +52,6 @@ MAX_REPORTED_DIFFERENCES = 50
 
 def inventory(corpus, roots=None):
     """공개 root 의 ZIP 문서를 [상대 경로, 형식, 손상 여부] 로 돌려준다."""
-    from scripts.probe_zip_salvage import MAX_INPUT, PUBLIC_ROOTS, discover_public
-
     corpus = Path(corpus).resolve()
     rows = []
     for relative in discover_public(corpus, tuple(roots or PUBLIC_ROOTS), True):
@@ -86,7 +87,6 @@ def resolve_tree(spec, repo, workdir, label):
          found.stdout.strip(), "dochan"], check=True)
     subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
         ["tar", "-xf", str(archive), "-C", str(target)], check=True)
-    archive.unlink()
     return target
 
 
@@ -96,13 +96,14 @@ def run_tree(python, tree, label, chunk_size, listing, corpus, workdir, workers,
     spec = Path(workdir) / (name + ".spec.json")
     output = Path(workdir) / (name + ".result.json")
     spec.write_text(json.dumps({
-        "tree": str(Path(tree).resolve()), "repo": str(REPO), "corpus": str(corpus),
-        "listing": str(listing), "output": str(output), "chunk_size": chunk_size,
-        "workers": workers, "timeout": timeout}), encoding="utf-8")
+        "tree": str(Path(tree).resolve()), "corpus": str(corpus), "listing": str(listing),
+        "output": str(output), "chunk_size": chunk_size, "workers": workers,
+        "timeout": timeout}), encoding="utf-8")
     env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
     env["PYTHONHASHSEED"] = "0"
     done = subprocess.run(  # nosemgrep: dangerous-subprocess-use-audit
-        [python, str(Path(__file__).resolve()), "--worker", str(spec)], env=env, check=False)
+        [python, "-m", "scripts.compare_zip_salvage_trees", "--worker", str(spec)],
+        cwd=str(REPO), env=env, check=False)
     if done.returncode != 0:
         raise RuntimeError("%s 실행 실패(종료 코드 %d)" % (name, done.returncode))
     run = json.loads(output.read_text(encoding="utf-8"))
@@ -121,14 +122,16 @@ def _status(run):
 def build_report(runs, allow_unreached=False):
     """첫 실행(기본 조각의 base)을 기준으로 나머지 실행을 건별로 대조한다."""
     reference = runs[0]
+    statuses = [_status(run) for run in runs]
     report = {
         "files": len(reference["result"]),
         "items": sum(len(cuts) for cuts in reference["result"].values()),
-        "runs": [dict({key: value for key, value in run.items() if key != "result"},
-                      status=_status(run)) for run in runs],
+        "runs": [dict({key: value for key, value in run.items() if key != "result"}, status=status)
+                 for run, status in zip(runs, statuses)],
         "comparisons": [], "differences": [], "problems": [],
     }
     for run in runs[1:]:
+        where = "%s(조각 %d)" % (run["tree"], run["chunk_size"])
         count = 0
         for path in sorted(set(reference["result"]) | set(run["result"])):
             before, after = reference["result"].get(path, {}), run["result"].get(path, {})
@@ -139,18 +142,16 @@ def build_report(runs, allow_unreached=False):
                         report["differences"].append({
                             "file": path, "cut": cut, "chunk_size": run["chunk_size"],
                             "base": before.get(cut), "head": after.get(cut)})
+        calls_equal = run["calls"] == reference["calls"]
         report["comparisons"].append({
             "against": run["tree"], "chunk_size": run["chunk_size"], "differences": count,
-            "calls_equal": run["calls"] == reference["calls"]})
+            "calls_equal": calls_equal})
         if count:
-            report["problems"].append("%s(조각 %d): 기준과 차이 %d건" % (
-                run["tree"], run["chunk_size"], count))
-        if run["calls"] != reference["calls"]:
-            report["problems"].append("%s(조각 %d): iterparse 호출·이벤트 수가 기준과 다름" % (
-                run["tree"], run["chunk_size"]))
-    for run in runs:
+            report["problems"].append("%s: 기준과 차이 %d건" % (where, count))
+        if not calls_equal:
+            report["problems"].append("%s: iterparse 호출·이벤트 수가 기준과 다름" % where)
+    for run, status in zip(runs, statuses):
         where = "%s(조각 %d)" % (run["tree"], run["chunk_size"])
-        status = _status(run)
         if status.get("exc"):
             report["problems"].append("%s: 처리 중 예외 %d건" % (where, status["exc"]))
         if status.get("timeout"):
@@ -163,11 +164,11 @@ def build_report(runs, allow_unreached=False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("corpus")
     parser.add_argument("--base", required=True, help="기준 트리: git 리비전이나 dochan/ 을 담은 디렉터리")
     parser.add_argument("--head", default="HEAD", help="비교할 트리(기본 HEAD)")
-    parser.add_argument("--repo", default=str(REPO), help="리비전을 찾을 git 저장소")
     parser.add_argument("--chunk-size", type=int, action="append", default=[],
                         help="head 트리를 이 읽기 조각 크기로도 돌린다(여러 번 줄 수 있음)")
     parser.add_argument("--python", default=sys.executable, help="자식 실행에 쓸 인터프리터")
@@ -182,12 +183,11 @@ def main(argv=None):
         parser.error("workers·timeout·chunk-size 는 양수여야 함")
     corpus = Path(args.corpus).resolve()
     with tempfile.TemporaryDirectory(prefix="dochan-zip-trees-") as workdir:
-        roots = args.roots.split(",") if args.roots else None
-        rows = inventory(corpus, roots)
+        rows = inventory(corpus, args.roots.split(",") if args.roots else None)
         listing = Path(workdir) / "listing.json"
         listing.write_text(json.dumps(rows), encoding="utf-8")
-        base = resolve_tree(args.base, args.repo, workdir, "base")
-        head = resolve_tree(args.head, args.repo, workdir, "head")
+        base = resolve_tree(args.base, REPO, workdir, "base")
+        head = resolve_tree(args.head, REPO, workdir, "head")
         plan = [(base, "base", 0), (head, "head", 0)] + [(head, "head", size) for size in args.chunk_size]
         runs = []
         for tree, label, size in plan:
@@ -211,7 +211,7 @@ class _Deadline(BaseException):
     """파서의 예외 처리보다 바깥에서 시간 제한을 알린다."""
 
 
-def _expire(_signum, _frame):
+def _expire(*_):
     raise _Deadline()
 
 
@@ -231,7 +231,6 @@ def _count_iterparse(safe_xml):
                     yield item
             finally:
                 _CALLS[caller, "events"] += seen
-                events.close()
         return relay()
 
     safe_xml.iterparse = counted
@@ -254,10 +253,7 @@ def _summarize(doc):
 
 
 def _guarded(operation, timeout):
-    alarm = hasattr(signal, "SIGALRM")
-    if alarm:
-        signal.signal(signal.SIGALRM, _expire)
-        signal.setitimer(signal.ITIMER_REAL, timeout)
+    signal.setitimer(signal.ITIMER_REAL, timeout)
     try:
         return operation()
     except _Deadline:
@@ -265,8 +261,7 @@ def _guarded(operation, timeout):
     except Exception as exc:
         return ["EXC", type(exc).__name__ + ": " + str(exc)[:300]]
     finally:
-        if alarm:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def _measure(job):
@@ -276,40 +271,28 @@ def _measure(job):
     from dochan.ooxml.pptx import PPTXReader
     from dochan.ooxml.xlsx import XLSXReader
     from dochan.reader import Dochan
-    from scripts.probe_zip_salvage import cut_offsets
 
     readers = {"docx": DOCXReader, "pptx": PPTXReader, "xlsx": XLSXReader}
     path = Path(corpus) / relative
-    before = Counter(_CALLS)
-    cuts = {}
+    _CALLS.clear()
     if damaged:
-        cuts["original"] = _guarded(lambda: _summarize(Dochan(str(path)).doc), timeout)
+        cuts = {"original": _guarded(lambda: _summarize(Dochan(str(path)).doc), timeout)}
     else:
         data = path.read_bytes()
-        try:
-            offsets = cut_offsets(data)
-        except Exception as exc:
-            offsets = {}
-            cuts["uncut"] = ["NOCUT", type(exc).__name__]
 
         def parse(blob):
             with io.BytesIO(blob) as source:
-                doc = (HWPXParser().parse(source) if kind == "hwpx" else readers[kind]().read(source))
+                doc = HWPXParser().parse(source) if kind == "hwpx" else readers[kind]().read(source)
                 return _summarize(doc)
 
-        for label, offset in offsets.items():
-            cuts[label] = _guarded(lambda: parse(data[:offset]), timeout)
-    delta = Counter(_CALLS)
-    delta.subtract(before)
-    return relative, cuts, [[caller, what, count] for (caller, what), count in delta.items() if count]
+        cuts = {label: _guarded(lambda: parse(data[:offset]), timeout)
+                for label, offset in cut_offsets(data).items()}
+    return relative, cuts, [[caller, what, count] for (caller, what), count in _CALLS.items()]
 
 
 def _worker(spec_path):
     spec = json.loads(Path(spec_path).read_text(encoding="utf-8"))
-    here = str(Path(__file__).resolve().parent)
-    sys.path[:] = [entry for entry in sys.path if entry and str(Path(entry).resolve()) != here]
     sys.path.insert(0, spec["tree"])
-    sys.path.append(spec["repo"])  # scripts.probe_zip_salvage 의 절단점 계산만 빌려 쓴다
     import pyexpat
 
     import dochan
@@ -318,38 +301,26 @@ def _worker(spec_path):
     package = Path(dochan.__file__).resolve().parent
     if package != Path(spec["tree"]).resolve() / "dochan":
         raise SystemExit("다른 dochan 을 불러옴: " + str(package))
-    default_chunk = safe_xml.CHUNK_SIZE
     if spec["chunk_size"]:
         safe_xml.CHUNK_SIZE = spec["chunk_size"]
     _count_iterparse(safe_xml)
+    signal.signal(signal.SIGALRM, _expire)
     rows = json.loads(Path(spec["listing"]).read_text(encoding="utf-8"))
     jobs = [(spec["corpus"], relative, kind, damaged, spec["timeout"]) for relative, kind, damaged in rows]
     started = time.time()
     result, calls = {}, {}
-
-    def collect(measured):
-        for number, (relative, cuts, delta) in enumerate(measured, 1):
+    with multiprocessing.get_context("fork").Pool(spec["workers"]) as pool:
+        measured = pool.imap_unordered(_measure, jobs, chunksize=4)
+        for number, (relative, cuts, counted) in enumerate(measured, 1):
             result[relative] = cuts
-            for caller, what, count in delta:
-                entry = calls.setdefault(caller, {"calls": 0, "events": 0})
-                entry[what] += count
+            for caller, what, count in counted:
+                calls.setdefault(caller, {"calls": 0, "events": 0})[what] += count
             if number % 500 == 0:
                 print("  %d/%d (%d초)" % (number, len(jobs), time.time() - started),
                       file=sys.stderr, flush=True)
-
-    if spec["workers"] == 1:
-        collect(map(_measure, jobs))
-    else:
-        import multiprocessing
-
-        with multiprocessing.get_context("fork").Pool(spec["workers"]) as pool:
-            collect(pool.imap_unordered(_measure, jobs, chunksize=4))
     Path(spec["output"]).write_text(json.dumps({
-        "chunk_size": spec["chunk_size"], "default_chunk_size": default_chunk,
-        "effective_chunk_size": safe_xml.CHUNK_SIZE, "dochan": str(package),
-        "batching": "def batches" in Path(safe_xml.__file__).read_text(encoding="utf-8"),
-        "python": sys.version.split()[0], "expat": pyexpat.EXPAT_VERSION,
-        "hash_seed": os.environ.get("PYTHONHASHSEED"),
+        "chunk_size": spec["chunk_size"], "effective_chunk_size": safe_xml.CHUNK_SIZE,
+        "dochan": str(package), "python": sys.version.split()[0], "expat": pyexpat.EXPAT_VERSION,
         "hash_randomization": sys.flags.hash_randomization,
         "seconds": round(time.time() - started), "calls": dict(sorted(calls.items())),
         "result": result}, ensure_ascii=False), encoding="utf-8")

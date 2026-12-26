@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dochan.utils import safe_xml
 from scripts import compare_zip_salvage_trees as tool
 from test_zip_salvage import _docx_parts, _hwpx_parts, _zip
 
@@ -108,9 +109,10 @@ def test_identical_trees_match_and_both_call_sites_are_reached(tmp_path):
     assert report["files"] == 2 and report["items"] == 12
     assert [run["chunk_size"] for run in report["runs"]] == [0, 0, 257]
     assert [run["tree"] for run in report["runs"]] == ["base", "head", "head"]
+    assert [run["effective_chunk_size"] for run in report["runs"]] == [
+        safe_xml.CHUNK_SIZE, safe_xml.CHUNK_SIZE, 257]
     for run in report["runs"]:
-        assert run["hash_seed"] == "0" and run["hash_randomization"] == 0
-        assert run["effective_chunk_size"] == (run["chunk_size"] or run["default_chunk_size"])
+        assert run["hash_randomization"] == 0  # PYTHONHASHSEED=0 으로 띄운 자식만 0 이다
         assert Path(run["dochan"]).resolve() == (REPO / "dochan").resolve()
         assert run["calls"]["_prove_hwpx"]["calls"] > 0
         assert run["calls"]["_prove_hwpx"]["events"] > 0

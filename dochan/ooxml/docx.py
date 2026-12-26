@@ -1753,7 +1753,21 @@ class DOCXReader:
     def _drawing_runs(self, elem, depth):
         """그룹 도형의 텍스트·차트·이미지를 선택된 XML 갈래에서 한 번 읽는다."""
         stack = [elem]
-        anchored = elem.find(".//wp:anchor", namespaces=NS) is not None
+        # 선택되지 않은 AlternateContent 갈래의 anchor 는 줄바꿈을 만들지 않는다.
+        # elem 자신은 기존 .//wp:anchor 조회와 같이 검사하지 않는다.
+        candidates = [elem]
+        anchored = False
+        while candidates:
+            candidate = candidates.pop()
+            if candidate is not elem and candidate.tag == f"{{{WP_NS}}}anchor":
+                anchored = True
+                break
+            if candidate.tag == f"{{{MC_NS}}}AlternateContent":
+                preferred = self._alternate_content_preferred_child(candidate)
+                if preferred is not candidate:
+                    candidates.append(preferred)
+                    continue
+            candidates.extend(candidate)
         while stack:
             node = stack.pop()
             if node.tag == f"{{{MC_NS}}}AlternateContent":

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### DOCX 글상자 줄바꿈
+
+- `AlternateContent`의 선택되지 않은 갈래에만 떠 있는 도형이 있어도 선택된 인라인 글상자 뒤에
+  줄바꿈이 들어가던 문제를 고쳤다. 기존 갈래 선택 규칙은 유지한다.
+  [합성 사례와 공개 코퍼스 검증](docs/benchmarks/2026-12-26-docx-alternate-anchor.md)
+
 ### XML 스트리밍
 
 - `safe_xml.iterparse` 가 큰 토큰 하나(긴 속성값·주석·처리 명령)를 만나면 제곱 시간이 걸리던 문제를 고쳤다.

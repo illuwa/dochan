@@ -418,6 +418,76 @@ def test_direct_hwpx_parser_emits_complete_body_and_warning():
     assert not any(error.startswith("ERR:") for error in document.errors)
 
 
+def _hwpx_manifest_parts(href, section_name, section):
+    parts = _hwpx_parts()
+    parts["Contents/content.hpf"] = '<package><item href="%s"/></package>' % href
+    parts[section_name] = section
+    return parts
+
+
+@pytest.mark.parametrize("href,section_name", [
+    ("Contents/section1.XML", "Contents/section1.XML"),
+    ("section0.XML", "Contents/section0.XML"),
+    ("./section1.XML", "Contents/section1.XML"),
+])
+def test_hwpx_salvage_proves_parser_selected_section_crc(href, section_name):
+    parts = _hwpx_manifest_parts(href, section_name, '<sec/>')
+    data = b"".join(_local(name, value.encode(), crc=0 if name == section_name else None)
+                    for name, value in parts.items())
+    with pytest.raises(zip_salvage.ZipSalvageError, match=_ERR_PREFIX):
+        zip_salvage.open_document_zip(io.BytesIO(data), [], kind="hwpx")
+    document = HWPXParser().parse(io.BytesIO(data))
+    assert not document.sections
+    assert any(error.startswith(_ERR_PREFIX) for error in document.errors)
+
+
+def test_hwpx_salvage_proves_charts_in_uppercase_section():
+    parts = _hwpx_manifest_parts("Contents/section1.XML", "Contents/section1.XML",
+                                 '<sec><chart chartIDRef="Chart/missing.xml"/></sec>')
+    with pytest.raises(zip_salvage.ZipSalvageError, match="Chart/missing.xml"):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
+def test_hwpx_salvage_proves_extra_sections_used_by_name_fallback():
+    parts = _hwpx_parts()
+    parts["Other/section-extra.xml"] = '<sec><chart chartIDRef="Chart/missing.xml"/></sec>'
+    with pytest.raises(zip_salvage.ZipSalvageError, match="Chart/missing.xml"):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
+def test_hwpx_salvage_proves_parser_preferred_contents_section():
+    parts = _hwpx_manifest_parts("extra-section.xml", "Contents/extra-section.xml",
+                                 '<sec><chart chartIDRef="Chart/missing.xml"/></sec>')
+    parts["extra-section.xml"] = '<sec/>'
+    with pytest.raises(zip_salvage.ZipSalvageError, match="Chart/missing.xml"):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
+def test_hwpx_salvage_rejects_invalid_xml_in_uppercase_section():
+    parts = _hwpx_manifest_parts("Contents/section1.XML", "Contents/section1.XML", '<sec>')
+    with pytest.raises(zip_salvage.ZipSalvageError, match=_ERR_PREFIX):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
+def test_hwpx_salvage_enforces_limit_on_union_of_proven_sections(monkeypatch):
+    import dochan.hwpx.parser as hwpx_parser
+
+    monkeypatch.setattr(hwpx_parser, "MAX_SECTION_COUNT", 1)
+    parts = _hwpx_manifest_parts("Contents/section1.XML", "Contents/section1.XML", '<sec/>')
+    with pytest.raises(zip_salvage.ZipSalvageError, match="section count limit"):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
+def test_hwpx_salvage_valid_uppercase_section_is_still_read():
+    section = ('<hs:sec xmlns:hs="%s" xmlns:hp="%s"><hp:p><hp:run>'
+               '<hp:t>uppercase body</hp:t></hp:run></hp:p></hs:sec>' % (_HWP_SECTION_NS, _HWP_PARA_NS))
+    parts = _hwpx_manifest_parts("Contents/section1.XML", "Contents/section1.XML", section)
+    document = HWPXParser().parse(io.BytesIO(_without_directory(_zip(parts))))
+    assert to_markdown(document) == "uppercase body"
+    assert not any(error.startswith("ERR:") for error in document.errors)
+    assert any(error.startswith(_WARN_PREFIX) for error in document.errors)
+
+
 @pytest.mark.parametrize("extension,parts,expected", [
     ("hwp", _hwpx_parts(), "hwpx"), ("hwpx", _docx_parts(), "docx"),
 ])

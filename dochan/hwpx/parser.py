@@ -85,6 +85,8 @@ MAX_SECTION_XML_SIZE = 64 * 1024 * 1024
 MAX_XML_ELEMENTS = 1000000
 MAX_ARCHIVE_UNCOMPRESSED_SIZE = 512 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 10000
+# 넘으면 섹션을 읽기 전에 문서를 거부한다(손상 ZIP 복구 경로와 같은 값). 실물 문서의 섹션 수는
+# docs/benchmarks/2026-12-26-hwpx-manifest-section-limit.md 에 적어 두었다.
 MAX_SECTION_COUNT = 1000
 MAX_TABLE_SPAN = 200000
 
@@ -495,9 +497,21 @@ class HWPXParser:
         """content.hpf 에서 섹션 목록과 바이너리 항목 매핑을 한 번에 읽는다."""
         self._section_files = []
         names = zf.namelist()
+        # 항목마다 이름 목록을 훑으면 매니페스트 항목 수 × 패키지 파트 수가 든다.
+        name_set = set(names)
+        seen_sections = set()
+        unresolved = 0
+
+        # 현재 규칙으로는 못 찾고 표기를 정리해서 찾은 그림. 현재 규칙이 정한 매핑은 바꾸지 않는다.
+        late_binaries = {}
+
+        def add_section(name):
+            if name not in seen_sections:
+                seen_sections.add(name)
+                self._section_files.append(name)
 
         for hpf in ('Contents/content.hpf', 'content.hpf'):
-            if hpf not in names:
+            if hpf not in name_set:
                 continue
             data = self._read_meta(zf, hpf)
             if data is None:
@@ -516,21 +530,75 @@ class HWPXParser:
 
                 item_id = item.get('id', '')
                 if item_id and href.startswith('BinData/'):
-                    if href in names:
+                    if href in name_set:
                         self._bin_path_by_id[item_id] = href
-                    elif full_path in names:
+                    elif full_path in name_set:
                         self._bin_path_by_id[item_id] = full_path
+                if item_id and 'BinData' in href and item_id not in self._bin_path_by_id:
+                    bin_path = self._manifest_binary(hpf, href)
+                    if bin_path:
+                        late_binaries[item_id] = bin_path
 
-                if 'section' in href.lower() and href.endswith('.xml'):
-                    if full_path in names and full_path not in self._section_files:
-                        self._section_files.append(full_path)
+                lower = href.lower()
+                if 'section' in lower and lower.endswith('.xml'):
+                    section = self._manifest_section(hpf, href, full_path, name_set)
+                    if section is None:
+                        unresolved += 1
+                    else:
+                        add_section(section)
             break
+
+        for item_id, bin_path in late_binaries.items():
+            self._bin_path_by_id.setdefault(item_id, bin_path)
+
+        if unresolved:
+            self.errors.append(
+                f"WARN: HWPX content.hpf 의 섹션 참조 {unresolved}개를 패키지에서 찾지 못함")
 
         # 폴백: content.hpf 가 없거나 섹션을 못 찾은 경우 직접 탐색
         if not self._section_files:
             for name in sorted(names):
                 if 'section' in name.lower() and name.endswith('.xml'):
-                    self._section_files.append(name)
+                    add_section(name)
+
+        # 섹션을 하나도 읽기 전에 문서를 거부한다(엔트리 수·해제 총량 상한과 같은 처리).
+        # 서로 다른 섹션 파트는 패키지 엔트리 수(MAX_ARCHIVE_ENTRIES)를 넘지 못한다.
+        if len(self._section_files) > MAX_SECTION_COUNT:
+            raise ValueError(
+                "HWPX section count exceeds limit: "
+                f"{len(self._section_files)} > {MAX_SECTION_COUNT}"
+            )
+
+    def _manifest_section(self, manifest: str, href: str, full_path: str, name_set):
+        """섹션 href 가 가리키는 ZIP 항목 이름. 패키지에서 찾지 못하면 None."""
+        if full_path in name_set:
+            return full_path
+        # 위 규칙으로 못 찾은 표기만 정리해서 다시 본다. 고르는 순서는 위 규칙과 같게
+        # Contents/ 아래가 먼저이고, 그 다음이 적힌 그대로(루트 기준), 매니페스트 폴더 기준이다.
+        root_name, local_name = _manifest_href_names(manifest, href)
+        candidates = []
+        if root_name is not None:
+            if not root_name.startswith('Contents/'):
+                candidates.append('Contents/' + root_name)
+            candidates.append(root_name)
+        if local_name is not None:
+            candidates.append(local_name)
+        for candidate in candidates:
+            actual = self._part_name_map.get(candidate)
+            if actual is not None and not actual.endswith('/'):
+                return actual
+        return None
+
+    def _manifest_binary(self, manifest: str, href: str):
+        """표기를 정리한 그림 href 가 가리키는 ZIP 항목 이름. 패키지에서 찾지 못하면 None."""
+        # 정리한 이름이 루트의 BinData/ 아래일 때만 그림으로 본다(읽는 쪽도 그 폴더만 연다).
+        for candidate in _manifest_href_names(manifest, href):
+            if candidate is None or not candidate.startswith('BinData/'):
+                continue
+            actual = self._part_name_map.get(candidate)
+            if actual is not None and actual.startswith('BinData/') and not actual.endswith('/'):
+                return actual
+        return None
 
     def _read_meta(self, zf: zipfile.ZipFile, name: str):
         """메타 XML(content.hpf / header.xml)도 zip bomb 가드를 통과시킨다."""
@@ -1989,3 +2057,19 @@ def _normalize_part_name(name: str) -> str:
     ):
         raise ValueError(f"invalid HWPX part name: {name!r}")
     return normalized
+
+
+def _manifest_href_names(manifest: str, href: str):
+    """content.hpf 의 href 를 파트 이름으로 읽는 두 방법: (패키지 루트 기준, 매니페스트 폴더 기준).
+
+    한컴이 쓰는 표기는 루트 기준이다("Contents/section0.xml", "BinData/image1.png"). 역슬래시와
+    "."·".." 을 정리하며, 절대 경로이거나 패키지 밖을 가리키면 그 자리는 None 이다.
+    """
+    slashed = href.replace('\\', '/')
+    names = []
+    for base in ('', posixpath.dirname(manifest)):
+        try:
+            names.append(_normalize_part_name(posixpath.join(base, slashed)))
+        except ValueError:
+            names.append(None)
+    return names

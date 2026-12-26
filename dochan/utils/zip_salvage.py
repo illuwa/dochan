@@ -370,7 +370,7 @@ def _has_relationship_refs(archive, names, part):
 
 
 def _prove_hwpx(archive, names):
-    from ..hwpx.parser import MAX_SECTION_COUNT, MAX_SECTION_XML_SIZE
+    from ..hwpx.parser import HWPXParser, MAX_SECTION_COUNT, MAX_SECTION_XML_SIZE, _normalize_part_name
 
     header = _checked_part(archive, names, 'Contents/header.xml', xml=True)
     raw_count = header.get('secCnt', '')
@@ -408,6 +408,25 @@ def _prove_hwpx(archive, names):
             # Existing fallback sorts names lexically. The manifest is needed
             # to preserve reading order once the two orders differ.
             raise ValueError('Contents/content.hpf: section reading order unproven')
+
+    # The parser resolves manifest aliases and fallback names differently from
+    # the conservative checks above. Prove their union, never replace or relax
+    # the existing checks: no section the parser selects may bypass CRC, XML,
+    # size or referenced-chart verification on a recovered archive.
+    selector = HWPXParser()
+    try:
+        for info in archive.infolist():
+            normalized = _normalize_part_name(info.filename)
+            if normalized in selector._part_name_map:
+                raise ValueError('duplicate HWPX part name: ' + normalized)
+            selector._part_name_map[normalized] = info.filename
+        selector._read_content_hpf(archive)
+        sections.update(_validate_part_name(name) for name in selector._section_files)
+    finally:
+        selector._body_tail.close()
+    if len(sections) > MAX_SECTION_COUNT:
+        raise ValueError('HWPX section count limit')
+
     charts = set()
     for section in sections:
         _checked_part(archive, names, section, max_size=MAX_SECTION_XML_SIZE)

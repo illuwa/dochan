@@ -824,12 +824,6 @@ def test_hwpx_deduplicates_normalized_manifest_section_references(tmp_path):
     assert document.sections[0].elements[0].text == "once"
 
 
-@pytest.mark.xfail(
-    reason=(
-        "2026-08-22 브랜치 통합에서 HWPX 바이너리 해석은 정본의 content.hpf + stem 폴백 경로를 택했다. 이 테스트는 plan 의 정확 일치 전용 매핑과 섹션 단위 예산 중단을 전제로 한다."
-    ),
-    strict=False,
-)
 def test_hwpx_stops_before_parsing_sections_over_document_budget(tmp_path, monkeypatch):
     import dochan.hwpx.parser as hwpx_module
 

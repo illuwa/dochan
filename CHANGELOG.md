@@ -13,12 +13,13 @@
 
 ### 변경 (내부 정리 — 출력 변화 없음)
 
-- **쓰이지 않는 코드 제거**: 저장소 어디에서도 참조되지 않는 비공개 정의를 지웠다. HWPX 파서의
-  `_resolve_manifest_part`·`_SectionCountExceeded` 와 쓰기만 하고 읽지 않던 속성 네 개, DOCX 리더의
+- **쓰이지 않는 코드 제거**: 살아 있는 코드 어디에서도 쓰이지 않는 정의를 지웠다(제품 코드에서는 비공개 이름만).
+  HWPX 파서의 `_resolve_manifest_part`·`_SectionCountExceeded` 와 쓰기만 하고 읽지 않던 속성 네 개, DOCX 리더의
   `_textbox_texts`·`_outermost_textbox_contents`·`_run_comment_reference_ids`·`_referenced_run_style` 과
-  어디서도 읽지 않던 문자 스타일 표, XLS 의 `_parse_sst`·`_shared_formula_tokens`, `Dochan` 의 `_ocr` 속성,
-  그리고 테스트와 검증 스크립트의 쓰이지 않는 함수·상수 여덟 개다. 공개 이름과 형식 명세 표(`HWPTAG_*`·`CTRL_*`)는
-  그대로 두었다. 공개 HWPX·DOCX·DOCM·XLS 5,476개의 Markdown·JSON·진단 해시가 변경 전후 같다.
+  그 메서드만 읽던 문자 스타일 표, 이 삭제로 늘 참이 된 `_textbox_paragraphs` 의 `include_tables` 인자,
+  XLS 의 `_parse_sst`·`_shared_formula_tokens`, `Dochan` 의 `_ocr` 속성, 그리고 테스트와 검증 스크립트의
+  쓰이지 않는 함수·상수 여덟 개다. 제품 코드의 공개 이름과 형식 명세 표(`HWPTAG_*`·`CTRL_*`)는 그대로 두었다.
+  공개 HWPX·DOCX·DOCM·XLS 5,476개의 Markdown·JSON·진단 해시가 변경 전후 같다.
 
 ### 검증 도구
 

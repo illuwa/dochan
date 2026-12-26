@@ -1771,7 +1771,7 @@ class DOCXReader:
                 continue
             if node.tag == f"{{{W_NS}}}txbxContent":
                 paragraphs = []
-                for p_elem, paragraph_depth in self._textbox_paragraphs(node, depth, include_tables=True):
+                for p_elem, paragraph_depth in self._textbox_paragraphs(node, depth):
                     if p_elem.tag == f"{{{W_NS}}}tbl":
                         run = TextRun()
                         run._flow_elements = [self._parse_table(p_elem, 0, structure_depth=paragraph_depth)]
@@ -1846,21 +1846,21 @@ class DOCXReader:
                 continue
             stack.extend(reversed(list(node)))
 
-    def _textbox_paragraphs(self, container, depth, include_tables=False):
+    def _textbox_paragraphs(self, container, depth):
+        """글상자 본문의 문단과 표를 문서 순서대로 낸다. 표는 통째로 내고 안으로 들어가지 않는다."""
         if not self._structure_depth_allowed(depth):
             return
+        blocks = {f"{{{W_NS}}}p", f"{{{W_NS}}}tbl"}
         wrappers = {f"{{{W_NS}}}{name}" for name in
-                    ("sdt", "sdtContent", "smartTag", "ins", "moveTo", "tbl", "tr", "tc")}
+                    ("sdt", "sdtContent", "smartTag", "ins", "moveTo", "tr", "tc")}
         for child in container:
-            if child.tag == f"{{{W_NS}}}p":
-                yield child, depth
-            elif include_tables and child.tag == f"{{{W_NS}}}tbl":
+            if child.tag in blocks:
                 yield child, depth
             elif child.tag in wrappers:
-                yield from self._textbox_paragraphs(child, depth + 1, include_tables)
+                yield from self._textbox_paragraphs(child, depth + 1)
             elif child.tag == f"{{{MC_NS}}}AlternateContent":
                 yield from self._textbox_paragraphs(
-                    self._alternate_content_preferred_child(child), depth + 1, include_tables)
+                    self._alternate_content_preferred_child(child), depth + 1)
 
     def _alternate_content_preferred_child(self, elem):
         if elem.tag != f"{{{MC_NS}}}AlternateContent":

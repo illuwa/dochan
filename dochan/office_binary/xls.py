@@ -150,12 +150,20 @@ def _set_sheet_cell(
     return True
 
 
-def _cell_ref(row: int, col: int) -> str:
+def _column_letters(col: int) -> str:
     letters = ""
     value = col + 1
     while value:
         value, rem = divmod(value - 1, 26)
         letters = chr(ord("A") + rem) + letters
+    return letters
+
+
+_COLUMN_LETTERS = tuple(_column_letters(col) for col in range(MAX_SHEET_COLS))
+
+
+def _cell_ref(row: int, col: int) -> str:
+    letters = _COLUMN_LETTERS[col] if 0 <= col < len(_COLUMN_LETTERS) else _column_letters(col)
     return f"{letters}{row + 1}"
 
 
@@ -562,12 +570,8 @@ def parse_biff_workbook(data: bytes, workbook_stream: str = "Workbook",
                 section.elements.extend(defined_name_elements)
             for paragraph in _sheet_header_footer_elements(sheet, path=sheet_path):
                 section.elements.append(paragraph)
-            batch_cell_refs = (
-                sheet.offset > 0 and len(sheet_streams[sheet_index]) >= _RUST_MIN_BYTES
-                and _load_xls_rust() is not None
-            )
             table = _sheet_to_table(sheet, path=sheet_path, errors=doc.errors, budget=workbook_budget,
-                                    text_budget=text_budget, batch_cell_refs=batch_cell_refs)
+                                    text_budget=text_budget)
             if table.rows:
                 section.elements.append(table)
         try:
@@ -811,6 +815,26 @@ def _read_sst_string(reader: _SegmentReader) -> str:
             return ""
         extension_size = struct.unpack_from("<I", raw, 0)[0]
 
+    bytes_per_char = 2 if flags & 0x01 else 1
+    if 0 < char_count <= reader.available_in_current_segment() // bytes_per_char:
+        # 거의 모든 문자열은 한 레코드 안에서 끝난다.
+        remaining_chars = 0
+        text = reader.read(char_count * bytes_per_char).decode(
+            "utf-16le" if flags & 0x01 else "cp1252", errors="replace")
+    else:
+        text, remaining_chars = _read_continued_sst_text(reader, char_count, flags)
+
+    if not rich_text_runs and not extension_size:
+        return _RichString(text, [], True) if remaining_chars else text
+    raw_runs = reader.read(rich_text_runs * 4)
+    runs = [struct.unpack_from("<HH", raw_runs, i) for i in range(0, len(raw_runs) - 3, 4)]
+    extension = reader.read(extension_size)
+    damaged = bool(remaining_chars or len(raw_runs) != rich_text_runs * 4 or len(extension) != extension_size)
+    return _RichString(text, runs, damaged) if runs or damaged else text
+
+
+def _read_continued_sst_text(reader: _SegmentReader, char_count: int, flags: int) -> Tuple[str, int]:
+    """CONTINUE 레코드에 걸친 문자열을 읽는다. (글자, 못 읽은 글자 수)를 돌려준다."""
     text_parts: List[bytes] = []
     remaining_chars = char_count
     current_flags = flags
@@ -828,13 +852,7 @@ def _read_sst_string(reader: _SegmentReader) -> str:
         # Decode once so a surrogate pair split by CONTINUE stays intact.
         text_parts.append(raw if current_flags & 1 else raw.decode("cp1252", errors="replace").encode("utf-16le"))
         remaining_chars -= take_chars
-
-    raw_runs = reader.read(rich_text_runs * 4)
-    runs = [struct.unpack_from("<HH", raw_runs, i) for i in range(0, len(raw_runs) - 3, 4)]
-    extension = reader.read(extension_size)
-    damaged = bool(remaining_chars or len(raw_runs) != rich_text_runs * 4 or len(extension) != extension_size)
-    text = b"".join(text_parts).decode("utf-16le", errors="replace")
-    return _RichString(text, runs, damaged) if runs or damaged else text
+    return b"".join(text_parts).decode("utf-16le", errors="replace"), remaining_chars
 
 
 def _rich_cell_runs(text, default_flags, fonts, errors):
@@ -2032,7 +2050,18 @@ def _decode_formula_token_stream(
         if token == 0x16:  # PtgMissArg occupies one function argument.
             stack.append("")
             continue
-        if token == 0x20:  # PtgArray: 7 reserved bytes, values in RgbExtra.
+        # 참조와 이항 연산자가 토큰 대부분이라 먼저 본다.
+        if token == 0x24 and offset + 4 <= token_end:  # ptgRef
+            row, col = struct.unpack_from("<HH", tokens, offset)
+            stack.append(_formula_cell_ref(row, col, row_delta, col_delta))
+            offset += 4
+        elif token in _FORMULA_OPERATORS:
+            if available < 2:
+                warn("operator argument stack underflow; expression omitted")
+                return ""
+            right = stack.pop()
+            stack[-1] = f"{stack[-1]}{_FORMULA_OPERATORS[token]}{right}"
+        elif token == 0x20:  # PtgArray: 7 reserved bytes, values in RgbExtra.
             if offset + 7 > token_end:
                 warn("truncated array token")
                 return ""
@@ -2079,10 +2108,6 @@ def _decode_formula_token_stream(
                 + ":" + _formula_relative_cell_ref(last_row, last_col, base_row, base_col)
             )
             offset += 8
-        elif token == 0x24 and offset + 4 <= token_end:  # ptgRef
-            row, col = struct.unpack_from("<HH", tokens, offset)
-            stack.append(_formula_cell_ref(row, col, row_delta=row_delta, col_delta=col_delta))
-            offset += 4
         elif token == 0x25 and offset + 8 <= token_end:  # ptgArea
             first_row, last_row, first_col, last_col = struct.unpack_from("<HHHH", tokens, offset)
             stack.append(
@@ -2119,13 +2144,6 @@ def _decode_formula_token_stream(
                 name_index &= 0xffff
             stack.append(_formula_name(name_index, defined_names))
             offset += 4
-        elif token in {0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11} and available >= 2:
-            right = stack.pop()
-            left = stack.pop()
-            stack.append(f"{left}{_formula_operator(token)}{right}")
-        elif token in {0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11}:
-            warn("operator argument stack underflow; expression omitted")
-            return ""
         elif token in (0x21, 0x22):
             size = 3 if token == 0x22 else 2
             if offset + size > token_end:
@@ -2276,20 +2294,36 @@ def _formula_relative_cell_ref(row: int, col_flags: int, base_row: int, base_col
 
 def _formula_cell_ref(row: int, col_flags: int, row_delta: int = 0, col_delta: int = 0) -> str:
     col = col_flags & 0x00FF
-    col_relative = bool(col_flags & 0x4000)
-    row_relative = bool(col_flags & 0x8000)
-    if row_relative:
+    col_prefix = row_prefix = "$"
+    if col_flags & 0x8000:
         row += row_delta
-    if col_relative:
+        row_prefix = ""
+    if col_flags & 0x4000:
         col += col_delta
+        col_prefix = ""
     if row < 0 or col < 0:
         return "#REF!"
-    ref = _cell_ref(row, col)
-    letters = "".join(char for char in ref if char.isalpha())
-    row_number = ref[len(letters):]
-    col_prefix = "" if col_relative else "$"
-    row_prefix = "" if row_relative else "$"
-    return f"{col_prefix}{letters}{row_prefix}{row_number}"
+    letters = _COLUMN_LETTERS[col] if col < len(_COLUMN_LETTERS) else _column_letters(col)
+    return f"{col_prefix}{letters}{row_prefix}{row + 1}"
+
+
+_FORMULA_OPERATORS = {
+    0x03: "+",
+    0x04: "-",
+    0x05: "*",
+    0x06: "/",
+    0x07: "^",
+    0x08: "&",
+    0x09: "<",
+    0x0A: "<=",
+    0x0B: "=",
+    0x0C: ">=",
+    0x0D: ">",
+    0x0E: "<>",
+    0x0F: " ",
+    0x10: ",",
+    0x11: ":",
+}
 
 
 def _base_formula_token(token: int) -> int:
@@ -2307,26 +2341,6 @@ def _with_formula_text(value: str, formula: str) -> str:
     if not value:
         return f"={formula}"
     return f"{value} (={formula})"
-
-
-def _formula_operator(token: int) -> str:
-    return {
-        0x03: "+",
-        0x04: "-",
-        0x05: "*",
-        0x06: "/",
-        0x07: "^",
-        0x08: "&",
-        0x09: "<",
-        0x0A: "<=",
-        0x0B: "=",
-        0x0C: ">=",
-        0x0D: ">",
-        0x0E: "<>",
-        0x0F: " ",
-        0x10: ",",
-        0x11: ":",
-    }.get(token, "")
 
 
 def _formula_function_name(function_index: int) -> tuple[str, bool]:
@@ -2352,8 +2366,6 @@ def _sheet_to_table(
     errors: Optional[List[str]] = None,
     budget: Optional[List[int]] = None,
     text_budget: Optional[list] = None,
-    *,
-    batch_cell_refs: bool = False,
 ) -> Table:
     if not sheet.cells and not sheet.merged_ranges and not sheet.hyperlinks and not sheet.comments:
         return Table()
@@ -2417,30 +2429,32 @@ def _sheet_to_table(
     if budget is not None:
         budget[0] -= grid_size
 
-    # A large BIFF grid uses the same column labels on every row.
-    column_labels = [_cell_ref(0, col)[:-1] for col in range(max_col + 1)] if batch_cell_refs else []
+    # 모든 행이 같은 열 이름을 쓴다.
+    column_labels = [_cell_ref(0, col)[:-1] for col in range(max_col + 1)]
     cell_text = sheet.cells.get
-    hyperlinks = sheet.hyperlinks.get if not batch_cell_refs or sheet.hyperlinks else None
-    comments = sheet.comments.get if not batch_cell_refs or sheet.comments else None
-    fonts = sheet.cell_fonts.get if not batch_cell_refs or sheet.cell_fonts else None
-    rich_cells = sheet.cell_rich.get if not batch_cell_refs or sheet.cell_rich else None
-    columns = range(max_col + 1)
+    hyperlinks = sheet.hyperlinks
+    comments = sheet.comments
+    fonts = sheet.cell_fonts
+    rich_cells = sheet.cell_rich
+    sheet_name = sheet.name
     rows = []
     for row_idx in range(max_row + 1):
         row = []
-        row_label = str(row_idx + 1) if column_labels else ""
-        for col_idx in columns:
+        row_label = str(row_idx + 1)
+        for col_idx, column_label in enumerate(column_labels):
             coord = (row_idx, col_idx)
             original_text = cell_text(coord, "")
             text = original_text
-            hyperlink = hyperlinks(coord, "") if hyperlinks is not None else ""
-            if hyperlink:
-                text = f"{text} <{hyperlink}>" if text else hyperlink
-            comment = comments(coord, "") if comments is not None else ""
-            if comment:
-                text = f"{text} [comment: {comment}]" if text else f"[comment: {comment}]"
+            if hyperlinks:
+                hyperlink = hyperlinks.get(coord)
+                if hyperlink:
+                    text = f"{text} <{hyperlink}>" if text else hyperlink
+            if comments:
+                comment = comments.get(coord)
+                if comment:
+                    text = f"{text} [comment: {comment}]" if text else f"[comment: {comment}]"
             limited = False
-            if text_budget is not None:
+            if text and text_budget is not None:
                 text_length = len(text)
                 if text_length > text_budget[0]:
                     text = text[:text_budget[0]]
@@ -2453,19 +2467,19 @@ def _sheet_to_table(
                                           f"({text_budget[1]} characters, repeated shared strings); "
                                           "later cell text omitted")
                 text_budget[0] -= text_length
-            cell_ref = column_labels[col_idx] + row_label if column_labels else _cell_ref(row_idx, col_idx)
             provenance = Provenance(
                 source_format="xls",
-                sheet=sheet.name,
-                cell=cell_ref,
+                sheet=sheet_name,
+                cell=column_label + row_label,
                 path=path,
             )
             run = TextRun(text=text, provenance=provenance)
-            font_flags = fonts(coord) if fonts is not None else None
-            if font_flags:
-                run.bold, run.italic, run.underline, run.strikeout = font_flags
+            if fonts:
+                font_flags = fonts.get(coord)
+                if font_flags:
+                    run.bold, run.italic, run.underline, run.strikeout = font_flags
             runs = [run]
-            rich = rich_cells(coord) if rich_cells is not None and not limited else None
+            rich = rich_cells.get(coord) if rich_cells and not limited else None
             if rich:
                 runs = []
                 for fragment, flags in rich:

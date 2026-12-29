@@ -36,7 +36,10 @@ class Paragraph:
 
     @property
     def text(self) -> str:
-        return ''.join([r.text for r in self.runs])
+        runs = self.runs
+        if len(runs) == 1:  # 표 셀 대부분이 런 하나다.
+            return ''.join((runs[0].text,))
+        return ''.join([r.text for r in runs])
 
     @property
     def is_heading(self) -> bool:
@@ -129,15 +132,17 @@ class Document:
                 continue
             seen.add(identity)
 
-            type_matches = allowed_types is None or getattr(elem, 'type', None) in allowed_types
-            if isinstance(elem, cls) and type_matches:
+            if isinstance(elem, cls) and (
+                    allowed_types is None or getattr(elem, 'type', None) in allowed_types):
                 results.append(elem)
-            if cls is Equation and isinstance(elem, Paragraph):
-                for run in elem.runs:
-                    equation = run.equation
-                    if equation is not None and id(equation) not in seen:
-                        seen.add(id(equation))
-                        results.append(equation)
+            if isinstance(elem, Paragraph):
+                if cls is Equation:
+                    for run in elem.runs:
+                        equation = run.equation
+                        if equation is not None and id(equation) not in seen:
+                            seen.add(id(equation))
+                            results.append(equation)
+                continue
 
             if isinstance(elem, Table):
                 for row in elem.rows:

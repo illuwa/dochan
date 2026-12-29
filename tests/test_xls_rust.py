@@ -126,7 +126,7 @@ def test_large_table_reuses_column_labels_without_changing_provenance(monkeypatc
         return cell_ref(row, col)
 
     monkeypatch.setattr(xls, "_cell_ref", observed)
-    actual = xls._sheet_to_table(sheet, "Workbook#Rust", batch_cell_refs=True)
+    actual = xls._sheet_to_table(sheet, "Workbook#Rust")
 
     assert actual == expected
     assert calls == [(0, col) for col in range(256)]

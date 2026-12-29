@@ -81,7 +81,10 @@ class Cell:
 
     @property
     def text(self) -> str:
-        return '\n'.join(flatten_block_texts(self.paragraphs))
+        blocks = self.paragraphs
+        if len(blocks) == 1 and type(blocks[0]) is Paragraph:
+            return blocks[0].text
+        return '\n'.join(flatten_block_texts(blocks))
 
     @property
     def is_merged_away(self) -> bool:

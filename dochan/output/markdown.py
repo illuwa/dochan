@@ -531,16 +531,10 @@ def _table_chunks(table: Table, ctx=None):
         return
 
     for row_idx, row in enumerate(table.rows):
-        cells_text = []
-        for cell in row:
-            if cell.is_merged_away:
-                cells_text.append("")
-            else:
-                cells_text.append(_cell_text(cell, ctx))
+        cells_text = ["" if cell.is_merged_away else _cell_text(cell, ctx) for cell in row]
 
         # 열 수 맞추기
-        while len(cells_text) < col_count:
-            cells_text.append("")
+        cells_text.extend([""] * (col_count - len(cells_text)))
 
         yield ("\n| " if row_idx else "| ") + " | ".join(cells_text) + " |"
 
@@ -581,6 +575,11 @@ def _cell_text(cell: Cell, ctx=None) -> str:
     """
     parts = []
     for block in cell.paragraphs:
+        if isinstance(block, Paragraph):
+            text = _runs_to_cell_text(block.runs)
+            if text:
+                parts.append(_escape_cell(text))
+            continue
         if isinstance(block, Image):
             rendered = _image_to_md(block, ctx)
             if rendered:
@@ -593,18 +592,13 @@ def _cell_text(cell: Cell, ctx=None) -> str:
             if rendered:
                 parts.append(_escape_cell(rendered))
             continue
-        if isinstance(block, Paragraph):
-            text = _runs_to_cell_text(block.runs)
-            if text:
-                parts.append(_escape_cell(text))
-            continue
         for text in flatten_block_texts(
             [block], cell_sep=_NESTED_COL_SEP, row_sep=_NESTED_ROW_SEP
         ):
             escaped = _escape_cell(text)
             if escaped:
                 parts.append(escaped)
-    return ' '.join(p for p in parts if p)
+    return ' '.join([p for p in parts if p]) if len(parts) > 1 else ''.join(parts)
 
 
 def _escape_cell(text: str) -> str:
@@ -615,6 +609,10 @@ def _escape_cell(text: str) -> str:
 
 def _runs_to_cell_text(runs: list) -> str:
     """셀용 런 렌더 — 링크와 각주 참조만 적용하고 문자 서식은 평문으로."""
+    if len(runs) == 1:
+        run = runs[0]
+        if run.equation is None and not getattr(run, 'link', '') and not getattr(run, 'note_ref', 0):
+            return ''.join((run.text,))
     runs = _markdown_runs(runs)
     parts = []
     index = 0

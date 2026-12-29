@@ -3,27 +3,33 @@
 Only character attributes are cascaded. Paragraph/list content, hyperlinks,
 sample master text and endParaRPr are not copied into slide content.
 """
+import itertools
 import posixpath
 import re
 from decimal import Decimal, InvalidOperation
 import zipfile
 
 from ..utils import safe_xml as etree
+from .package import QualifiedNames
 
 P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
 NS = {'p': P, 'a': A}
+QN = QualifiedNames(NS)
 MAX_STYLE_PARTS = 1024
 MAX_STYLE_BYTES = 64 * 1024 * 1024
 MAX_STYLE_NODES = 100000
 MAX_STYLE_DEPTH = 64
 ATTRIBUTES = ('b', 'i', 'u', 'sz', 'baseline')
+LEVELS = frozenset('012345678')
+# a:lstStyle children -> list level; -1 is the level-independent default.
+LIST_LEVEL_TAGS = {QN['a:defPPr']: -1, **{QN['a:lvl%dpPr' % (n + 1)]: n for n in range(9)}}
 
 
 def _placeholder(shape):
-    return shape.find('p:nvSpPr/p:nvPr/p:ph', NS)
+    return shape.find(QN['p:nvSpPr/p:nvPr/p:ph'])
 
 
 # PowerPoint(Mac), measured decks 1/2, 2026-10-03: only title/body use
@@ -63,7 +69,7 @@ def _baseline(value):
 class TextStyleResolver:
     def __init__(self, package, presentation, errors, alternate_branch):
         self.package = package
-        self.default = presentation.find('p:defaultTextStyle', NS)
+        self.default = presentation.find(QN['p:defaultTextStyle'])
         self.errors = errors
         self.alternate_branch = alternate_branch
         self.parts = {}
@@ -74,7 +80,7 @@ class TextStyleResolver:
         self.bytes = 0
         self.nodes = {}
         self.root_paths = {presentation: "ppt/presentation.xml"}
-        self._node_roots = {node: presentation for node in presentation.iter()}
+        self._node_roots = dict.fromkeys(presentation.iter(), presentation)
         self._indexes = {}
 
     def warn(self, message):
@@ -101,7 +107,7 @@ class TextStyleResolver:
             root = self.package.read_xml_part(path)
             self.parts[path] = root
             self.root_paths[root] = path
-            self._node_roots.update((node, root) for node in root.iter())
+            self._node_roots.update(dict.fromkeys(root.iter(), root))
             return root
         except (OSError, KeyError, ValueError, zipfile.BadZipFile, etree.XMLSyntaxError):
             self.warn('part could not be read')
@@ -134,8 +140,7 @@ class TextStyleResolver:
         return result
 
     def context(self, root, path):
-        self.root_paths[root] = path
-        self._node_roots.update((node, root) for node in root.iter())
+        self.root_paths[root] = path  # _root_for indexes the tree on first use.
         if root.tag == '{%s}sld' % P:
             layout_path, layout = self.related_part(path, 'slideLayout')
             _, master = self.related_part(layout_path, 'slideMaster') if layout is not None else ('', None)
@@ -151,8 +156,9 @@ class TextStyleResolver:
         if self.parts.get(path) is not root:
             self.root_paths.pop(root, None)
             self._indexes.pop(root, None)
-            for node in root.iter():
-                self._node_roots.pop(node, None)
+            if root in self._node_roots:
+                for node in root.iter():
+                    self._node_roots.pop(node, None)
 
     def _root_for(self, node):
         if not hasattr(self, '_node_roots'):
@@ -177,7 +183,7 @@ class TextStyleResolver:
             return node
         index = self._indexes.get(root)
         if index is None:
-            index = {element: position for position, element in enumerate(root.iter())}
+            index = dict(zip(root.iter(), itertools.count()))
             self._indexes[root] = index
         position = index.get(node)
         return (path, position if position is not None else node)
@@ -212,14 +218,14 @@ class TextStyleResolver:
         if root in self.indexes:
             return self.indexes[root]
         by_idx, by_type, by_family = {}, {}, {}
-        tree = root.find('p:cSld/p:spTree', NS)
+        tree = root.find(QN['p:cSld/p:spTree'])
         stack = [(tree, 0)] if tree is not None else []
         while stack:
             node, depth = stack.pop()
             if depth > MAX_STYLE_DEPTH or not self._take_node(node):
                 self.warn('shape traversal limit exceeded')
                 break
-            if node.tag == '{%s}sp' % P:
+            if node.tag == QN['p:sp']:
                 ph = _placeholder(node)
                 if ph is not None:
                     idx, kind = self._idx(ph), self._kind(ph)
@@ -274,14 +280,14 @@ class TextStyleResolver:
             kind = self._kind(parent_ph)
         family = _family(kind)
         style_name = {'title': 'titleStyle', 'body': 'bodyStyle'}.get(family)
-        tx = (master.find('p:txStyles/p:' + style_name, NS)
+        tx = (master.find(QN['p:txStyles/p:' + style_name])
               if master is not None and style_name is not None else None)
         return tx, master_shape, layout_shape, shape
 
     def level(self, paragraph):
-        ppr = paragraph.find('a:pPr', NS)
+        ppr = paragraph.find(QN['a:pPr'])
         value = ppr.get('lvl', '0') if ppr is not None else '0'
-        if value not in tuple(str(n) for n in range(9)):
+        if value not in LEVELS:
             self.warn('invalid paragraph level')
             return 0
         return int(value)
@@ -322,19 +328,17 @@ class TextStyleResolver:
         cache_key = self._node_key(style)
         if cache_key not in self.list_styles:
             indexed = {}
-            tags = {'{%s}defPPr' % A: -1}
-            tags.update(('{%s}lvl%dpPr' % (A, n + 1), n) for n in range(9))
             for child in style:
                 if not self._take_node(child):
                     break
-                key = tags.get(child.tag)
+                key = LIST_LEVEL_TAGS.get(child.tag)
                 if key is None or key in indexed:
                     continue
                 indexed[key] = {}
                 for prop in child:
                     if not self._take_node(prop):
                         break
-                    if prop.tag == '{%s}defRPr' % A:
+                    if prop.tag == QN['a:defRPr']:
                         indexed[key] = self.properties(prop)
                         break
             # Retain scalar properties, never the content XML node. Reparsed
@@ -345,7 +349,7 @@ class TextStyleResolver:
     def _shape_style(self, shape):
         if shape is None:
             return None
-        return shape.find('p:txBody/a:lstStyle', NS)
+        return shape.find(QN['p:txBody/a:lstStyle'])
 
     def paragraph_defaults(self, layers, paragraph):
         if layers is None:
@@ -364,7 +368,7 @@ class TextStyleResolver:
             self.shape_styles[cache_key] = values
         # Paragraph overrides are local and must not contaminate the cache.
         values = dict(self.shape_styles[cache_key])
-        values.update(self.properties(paragraph.find('a:pPr/a:defRPr', NS)))
+        values.update(self.properties(paragraph.find(QN['a:pPr/a:defRPr'])))
         return values
 
     def apply(self, run, rpr, defaults):

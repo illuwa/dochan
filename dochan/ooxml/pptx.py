@@ -1,9 +1,8 @@
 """Native PPTX reader."""
 import posixpath
-from copy import deepcopy
 import zipfile
 from fractions import Fraction
-from typing import Dict, List
+from typing import Dict, List, Union
 
 from ..utils import safe_xml as etree
 
@@ -15,7 +14,7 @@ from .math import omml_to_latex
 from .charts import (chart_elements, chart_series, text_table, xy_series_rows,
                      bubble_series_rows, mixed_series_rows, is_xy_series, chart_point_formatter, hydrate_chart_references, normalize_chart)
 from .core import core_property_elements, read_core_properties
-from .package import OOXMLPackage
+from .package import OOXMLPackage, QualifiedNames
 from .pptx_styles import TextStyleResolver
 
 P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
@@ -30,6 +29,12 @@ MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 M_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 A14_NS = "http://schemas.microsoft.com/office/drawing/2010/main"
 P14_NS = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+QN = QualifiedNames(dict(NS, mc=MC_NS, m=M_NS, a14=A14_NS, p14=P14_NS, cx=CX_NS))
+_CHART_TAGS = frozenset((QN["c:chart"], QN["cx:chart"]))
+_MATH_TAGS = frozenset((QN["a14:m"], QN["m:oMath"], QN["m:oMathPara"]))
+_MEDIA_KINDS = {QN["a:videoFile"]: "video", QN["p:videoFile"]: "video",
+                QN["a:audioFile"]: "audio", QN["p:audioFile"]: "audio",
+                QN["p14:media"]: "media"}
 MAX_MEDIA_ASSET_REFS = 10000
 MAX_GROUP_DEPTH = 64
 MAX_SHAPE_NODES = 100000
@@ -186,7 +191,7 @@ class PPTXReader:
                 return "", None
             root = package.read_xml_part(relpath)
             for rel in root:
-                if (rel.tag != "{%s}Relationship" % REL_NS or
+                if (rel.tag != QN["rel:Relationship"] or
                         not rel.get("Type", "").endswith("/slideLayout") or
                         rel.get("TargetMode") == "External" or not rel.get("Target")):
                     continue
@@ -210,7 +215,7 @@ class PPTXReader:
             return {}
         root = package.read_xml_part("ppt/_rels/presentation.xml.rels")
         relationships = {}
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_id = rel.get("Id", "")
             target = rel.get("Target", "")
             if rel_id and target:
@@ -219,7 +224,7 @@ class PPTXReader:
 
     def _read_slide_paths(self, presentation, relationships: Dict[str, str]) -> List[str]:
         slide_paths = []
-        for slide_id in presentation.findall("p:sldIdLst/p:sldId", namespaces=NS):
+        for slide_id in presentation.findall(QN["p:sldIdLst/p:sldId"]):
             rel_id = _r_attr(slide_id, "id")
             path = relationships.get(rel_id, "")
             if path:
@@ -233,7 +238,7 @@ class PPTXReader:
             return {}
         root = package.read_xml_part(rels_path)
         relationships = {}
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_id = rel.get("Id", "")
             target = rel.get("Target", "")
             if not rel_id or not target:
@@ -261,7 +266,7 @@ class PPTXReader:
             return []
         root = package.read_xml_part(rels_path)
         targets = []
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_type = rel.get("Type", "")
             target = rel.get("Target", "")
             if rel_type.endswith(type_suffix) and target:
@@ -273,7 +278,7 @@ class PPTXReader:
             return {}
         root = package.read_xml_part("ppt/commentAuthors.xml")
         authors = {}
-        for author in root.findall("p:cmAuthor", namespaces=NS):
+        for author in root.findall(QN["p:cmAuthor"]):
             author_id = author.get("id", "")
             name = author.get("name", "")
             if author_id and name:
@@ -285,8 +290,8 @@ class PPTXReader:
             return []
         root = package.read_xml_part(comments_path)
         comments = []
-        for comment in root.findall("p:cm", namespaces=NS):
-            text_elem = comment.find("p:text", namespaces=NS)
+        for comment in root.findall(QN["p:cm"]):
+            text_elem = comment.find(QN["p:text"])
             text = (text_elem.text or "").strip() if text_elem is not None else ""
             if not text:
                 continue
@@ -314,7 +319,7 @@ class PPTXReader:
         ordinal = [0]
         try:
             style_context = self._text_styles.context(slide_root, slide_path)
-            for tree in slide_root.findall(".//p:spTree", namespaces=NS):
+            for tree in slide_root.findall(QN[".//p:spTree"]):
                 self._collect_positioned_elements(
                     package,
                     tree,
@@ -342,8 +347,8 @@ class PPTXReader:
         ordinal_ref: List[int],
         base_x: int = 0,
         base_y: int = 0,
-        scale_x: Fraction = Fraction(1, 1),
-        scale_y: Fraction = Fraction(1, 1),
+        scale_x: Union[int, Fraction] = 1,
+        scale_y: Union[int, Fraction] = 1,
         skip_placeholder_shapes: bool = False,
         depth: int = 0,
         style_context=None,
@@ -360,7 +365,7 @@ class PPTXReader:
                     self._shape_limit_reported = True
                 return
             self._shape_budget -= 1
-            if child.tag == f"{{{P_NS}}}sp":
+            if child.tag == QN["p:sp"]:
                 if skip_placeholder_shapes and self._is_placeholder_shape(child):
                     ordinal_ref[0] += 1
                     continue
@@ -373,7 +378,7 @@ class PPTXReader:
                 added_text = False
                 bullet_counts = {}
                 style_layers = self._text_styles.shape_layers(child, style_context)
-                for p_elem in child.findall("p:txBody/a:p", namespaces=NS):
+                for p_elem in child.findall(QN["p:txBody/a:p"]):
                     blocks = self._paragraph_blocks(
                         p_elem,
                         slide_number,
@@ -403,7 +408,7 @@ class PPTXReader:
                             )
                         )
                 ordinal_ref[0] += 1
-            elif child.tag == f"{{{P_NS}}}pic":
+            elif child.tag == QN["p:pic"]:
                 x, y = self._element_offset(child)
                 absolute_x = base_x + x * scale_x
                 absolute_y = base_y + y * scale_y
@@ -434,12 +439,12 @@ class PPTXReader:
                             )
                         )
                 ordinal_ref[0] += 1
-            elif child.tag == f"{{{P_NS}}}graphicFrame":
+            elif child.tag == QN["p:graphicFrame"]:
                 x, y = self._element_offset(child)
                 absolute_x = base_x + x * scale_x
                 absolute_y = base_y + y * scale_y
                 ordinal = ordinal_ref[0]
-                for table_elem in child.findall(".//a:tbl", namespaces=NS):
+                for table_elem in child.findall(QN[".//a:tbl"]):
                     table = self._parse_table(table_elem, slide_number, slide_path, relationships)
                     if table.rows:
                         positioned.append((absolute_y, absolute_x, ordinal, table))
@@ -453,7 +458,7 @@ class PPTXReader:
                 ):
                     positioned.append((absolute_y, absolute_x, ordinal + offset / 1000, element))
                 ordinal_ref[0] += 1
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 branch = self._alternate_branch(child)
                 if branch is not None:
                     self._collect_positioned_elements(
@@ -462,7 +467,7 @@ class PPTXReader:
                         skip_placeholder_shapes, depth + 1,
                         style_context,
                     )
-            elif child.tag == f"{{{P_NS}}}grpSp":
+            elif child.tag == QN["p:grpSp"]:
                 transform = self._group_transform(child)
                 self._collect_positioned_elements(
                     package,
@@ -484,11 +489,11 @@ class PPTXReader:
     def _alternate_branch(self, elem):
         supported = {P_NS, A_NS, C_NS, CX_NS, DGM_NS, M_NS, A14_NS, P14_NS,
                      "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex"}
-        for choice in elem.findall("{%s}Choice" % MC_NS):
+        for choice in elem.findall(QN["mc:Choice"]):
             prefixes = choice.get("Requires", "").split()
             if prefixes and all(etree.namespace_map(choice).get(prefix) in supported for prefix in prefixes):
                 return choice
-        return elem.find("{%s}Fallback" % MC_NS)
+        return elem.find(QN["mc:Fallback"])
 
     def _graphic_chart_references(self, container, depth=0):
         if depth > MAX_GROUP_DEPTH:
@@ -497,9 +502,9 @@ class PPTXReader:
                 self._errors.append(warning)
             return
         for child in container:
-            if child.tag in {"{%s}chart" % C_NS, "{%s}chart" % CX_NS}:
+            if child.tag in _CHART_TAGS:
                 yield child
-            elif child.tag == "{%s}AlternateContent" % MC_NS:
+            elif child.tag == QN["mc:AlternateContent"]:
                 branch = self._alternate_branch(child)
                 if branch is not None:
                     yield from self._graphic_chart_references(branch, depth + 1)
@@ -512,7 +517,7 @@ class PPTXReader:
         chunk = etree.Element(p_elem.tag)
 
         def flush():
-            if not any(child.tag != "{%s}pPr" % A_NS for child in chunk):
+            if not any(child.tag != QN["a:pPr"] for child in chunk):
                 return
             para = self._parse_paragraph(chunk, slide_number, slide_path, relationships, **kwargs)
             if para.text.strip():
@@ -526,20 +531,19 @@ class PPTXReader:
                     self._errors.append(warning)
                 return
             for child in container:
-                if child.tag == "{%s}pPr" % A_NS:
+                if child.tag == QN["a:pPr"]:
                     continue
-                if child.tag == "{%s}AlternateContent" % MC_NS:
+                if child.tag == QN["mc:AlternateContent"]:
                     branch = self._alternate_branch(child)
                     if branch is not None:
                         visit(branch, depth + 1)
-                elif child.tag in {"{%s}m" % A14_NS, "{%s}oMath" % M_NS,
-                                   "{%s}oMathPara" % M_NS}:
+                elif child.tag in _MATH_TAGS:
                     flush()
                     latex = omml_to_latex(child)
                     if latex.strip():
                         blocks.append(Equation(script="".join(etree.itertext(child)), latex_override=latex))
                 else:
-                    chunk.append(deepcopy(child))
+                    chunk.append(child)
 
         visit(p_elem)
         flush()
@@ -555,20 +559,17 @@ class PPTXReader:
 
     def _media_references(self, shape, relationships, slide_number):
         """미디어의 호환용 이중 관계는 대상 경로 기준으로 한 번만 낸다."""
-        tags = {"{%s}videoFile" % A_NS: "video", "{%s}videoFile" % P_NS: "video",
-                "{%s}audioFile" % A_NS: "audio", "{%s}audioFile" % P_NS: "audio",
-                "{%s}media" % P14_NS: "media"}
         nodes = []
         for node in shape.iter():
-            if node.tag in tags:
+            if node.tag in _MEDIA_KINDS:
                 if len(nodes) >= MAX_MEDIA_ASSET_REFS:
                     warning = "WARN: PPTX media reference limit exceeded"
                     if warning not in self._errors:
                         self._errors.append(warning)
                     break
                 nodes.append(node)
-        kinds = {relationships.get(_r_attr(n, "link") or _r_attr(n, "embed"), ""): tags[n.tag]
-                 for n in nodes if tags[n.tag] != "media"}
+        kinds = {relationships.get(_r_attr(n, "link") or _r_attr(n, "embed"), ""): _MEDIA_KINDS[n.tag]
+                 for n in nodes if _MEDIA_KINDS[n.tag] != "media"}
         seen = set()
         references = []
         for node in nodes:
@@ -578,7 +579,7 @@ class PPTXReader:
                 continue
             seen.add(target)
             source_path = target.lstrip("#")
-            kind = kinds.get(target, tags[node.tag])
+            kind = kinds.get(target, _MEDIA_KINDS[node.tag])
             label = self._shape_label(shape) or kind
             references.append("[%s](%s)" % (label, source_path))
             if not target.startswith("#") or source_path in self._media_asset_ids:
@@ -634,7 +635,7 @@ class PPTXReader:
                     extension, "application/octet-stream")
 
     def _picture_reference(self, pic_elem, relationships: Dict[str, str], slide_number: int) -> str:
-        blip = pic_elem.find(".//a:blip", namespaces=NS)
+        blip = pic_elem.find(QN[".//a:blip"])
         if blip is None:
             return ""
         rel_id = _r_attr(blip, "embed") or _r_attr(blip, "link")
@@ -735,9 +736,9 @@ class PPTXReader:
         }.get(extension, "application/octet-stream")
 
     def _shape_label(self, shape_elem) -> str:
-        c_nv_pr = shape_elem.find("p:nvSpPr/p:cNvPr", namespaces=NS)
+        c_nv_pr = shape_elem.find(QN["p:nvSpPr/p:cNvPr"])
         if c_nv_pr is None:
-            c_nv_pr = shape_elem.find("p:nvPicPr/p:cNvPr", namespaces=NS)
+            c_nv_pr = shape_elem.find(QN["p:nvPicPr/p:cNvPr"])
         if c_nv_pr is None:
             return ""
         return " ".join(
@@ -747,10 +748,10 @@ class PPTXReader:
         ).strip()
 
     def _is_placeholder_shape(self, shape_elem) -> bool:
-        return shape_elem.find("p:nvSpPr/p:nvPr/p:ph", namespaces=NS) is not None
+        return shape_elem.find(QN["p:nvSpPr/p:nvPr/p:ph"]) is not None
 
     def _shape_heading_level(self, shape_elem) -> int:
-        placeholder = shape_elem.find("p:nvSpPr/p:nvPr/p:ph", namespaces=NS)
+        placeholder = shape_elem.find(QN["p:nvSpPr/p:nvPr/p:ph"])
         if placeholder is None:
             return 0
         placeholder_type = placeholder.get("type", "")
@@ -759,13 +760,13 @@ class PPTXReader:
         return 0
 
     def _shape_hyperlink_target(self, shape_elem, relationships: Dict[str, str]) -> str:
-        hyperlink = shape_elem.find("p:nvSpPr/p:cNvPr/a:hlinkClick", namespaces=NS)
+        hyperlink = shape_elem.find(QN["p:nvSpPr/p:cNvPr/a:hlinkClick"])
         return relationships.get(_r_attr(hyperlink, "id"), "") if hyperlink is not None else ""
 
     def _shape_alt_text(self, shape_elem) -> str:
-        c_nv_pr = shape_elem.find("p:nvSpPr/p:cNvPr", namespaces=NS)
+        c_nv_pr = shape_elem.find(QN["p:nvSpPr/p:cNvPr"])
         if c_nv_pr is None:
-            c_nv_pr = shape_elem.find("p:nvPicPr/p:cNvPr", namespaces=NS)
+            c_nv_pr = shape_elem.find(QN["p:nvPicPr/p:cNvPr"])
         if c_nv_pr is None:
             return ""
         return " ".join(part for part in (c_nv_pr.get("title", ""), c_nv_pr.get("descr", "")) if part).strip()
@@ -788,7 +789,7 @@ class PPTXReader:
             "p:xfrm/a:off",
             ".//a:xfrm/a:off",
         ):
-            off = elem.find(path, namespaces=NS)
+            off = elem.find(QN[path])
             if off is not None:
                 break
         if off is None:
@@ -818,7 +819,7 @@ class PPTXReader:
         return (max(cx, 1), max(cy, 1))
 
     def _group_transform(self, group_elem):
-        xfrm = group_elem.find("p:grpSpPr/a:xfrm", namespaces=NS)
+        xfrm = group_elem.find(QN["p:grpSpPr/a:xfrm"])
         if xfrm is None:
             x, y = self._element_offset(group_elem)
             return {
@@ -827,10 +828,10 @@ class PPTXReader:
                 "scale_x": Fraction(1, 1),
                 "scale_y": Fraction(1, 1),
             }
-        off = xfrm.find("a:off", namespaces=NS)
-        child_off = xfrm.find("a:chOff", namespaces=NS)
-        ext = xfrm.find("a:ext", namespaces=NS)
-        child_ext = xfrm.find("a:chExt", namespaces=NS)
+        off = xfrm.find(QN["a:off"])
+        child_off = xfrm.find(QN["a:chOff"])
+        ext = xfrm.find(QN["a:ext"])
+        child_ext = xfrm.find(QN["a:chExt"])
         x, y = self._offset_xy(off) if off is not None else (0, 0)
         child_x, child_y = self._offset_xy(child_off) if child_off is not None else (0, 0)
         ext_x, ext_y = self._extent_xy(ext) if ext is not None else (1, 1)
@@ -858,11 +859,11 @@ class PPTXReader:
         runs = []
         has_run_hyperlink = False
         for child in p_elem:
-            if child.tag == f"{{{A_NS}}}r":
-                text = "".join(t.text or "" for t in child.findall("a:t", namespaces=NS))
+            if child.tag == QN["a:r"]:
+                text = "".join(t.text or "" for t in child.findall(QN["a:t"]))
                 if text:
-                    r_pr = child.find("a:rPr", namespaces=NS)
-                    hyperlink = r_pr.find("a:hlinkClick", namespaces=NS) if r_pr is not None else None
+                    r_pr = child.find(QN["a:rPr"])
+                    hyperlink = r_pr.find(QN["a:hlinkClick"]) if r_pr is not None else None
                     target = relationships.get(_r_attr(hyperlink, "id"), "") if hyperlink is not None else ""
                     if target:
                         text = f"{text} <{target}>"
@@ -876,17 +877,17 @@ class PPTXReader:
                     if character_defaults is not None:
                         self._text_styles.apply(run, r_pr, character_defaults)
                     runs.append(run)
-            elif child.tag == f"{{{A_NS}}}br":
+            elif child.tag == QN["a:br"]:
                 run = TextRun(text="\n")
                 if character_defaults is not None:
-                    self._text_styles.apply(run, child.find("a:rPr", namespaces=NS), character_defaults)
+                    self._text_styles.apply(run, child.find(QN["a:rPr"]), character_defaults)
                 runs.append(run)
-            elif child.tag == f"{{{A_NS}}}fld":
-                text = "".join(t.text or "" for t in child.findall("a:t", namespaces=NS))
+            elif child.tag == QN["a:fld"]:
+                text = "".join(t.text or "" for t in child.findall(QN["a:t"]))
                 if text:
                     run = TextRun(text=text)
                     if character_defaults is not None:
-                        self._text_styles.apply(run, child.find("a:rPr", namespaces=NS), character_defaults)
+                        self._text_styles.apply(run, child.find(QN["a:rPr"]), character_defaults)
                     runs.append(run)
         if default_hyperlink and runs and not has_run_hyperlink:
             runs[-1].text = f"{runs[-1].text} <{default_hyperlink}>"
@@ -908,13 +909,13 @@ class PPTXReader:
         )
 
     def _bullet_prefix(self, p_elem, bullet_counts: Dict[tuple, int] = None) -> str:
-        p_pr = p_elem.find("a:pPr", namespaces=NS)
+        p_pr = p_elem.find(QN["a:pPr"])
         if p_pr is None:
             return ""
-        bullet = p_pr.find("a:buChar", namespaces=NS)
+        bullet = p_pr.find(QN["a:buChar"])
         if bullet is not None:
             return bullet.get("char", "") or "•"
-        auto_number = p_pr.find("a:buAutoNum", namespaces=NS)
+        auto_number = p_pr.find(QN["a:buAutoNum"])
         if auto_number is None:
             return ""
         numbering_type = auto_number.get("type", "arabicPeriod")
@@ -1029,12 +1030,12 @@ class PPTXReader:
         relationships: Dict[str, str],
     ) -> Table:
         rows = []
-        for row_idx, tr_elem in enumerate(table_elem.findall("a:tr", namespaces=NS)):
+        for row_idx, tr_elem in enumerate(table_elem.findall(QN["a:tr"])):
             row = []
-            for col_idx, tc_elem in enumerate(tr_elem.findall("a:tc", namespaces=NS)):
+            for col_idx, tc_elem in enumerate(tr_elem.findall(QN["a:tc"])):
                 paragraphs = []
                 bullet_counts = {}
-                for p_elem in tc_elem.findall("a:txBody/a:p", namespaces=NS):
+                for p_elem in tc_elem.findall(QN["a:txBody/a:p"]):
                     paragraphs.extend(self._paragraph_blocks(
                         p_elem, slide_number, slide_path, relationships,
                         bullet_counts=bullet_counts,
@@ -1118,7 +1119,7 @@ class PPTXReader:
     ) -> List[Paragraph]:
         elements = []
         seen_paths = set()
-        for rel_ids in graphic_frame.findall(".//dgm:relIds", namespaces=NS):
+        for rel_ids in graphic_frame.findall(QN[".//dgm:relIds"]):
             diagram_path = relationships.get(_r_attr(rel_ids, "dm"), "").lstrip("#")
             if not diagram_path or diagram_path in seen_paths or not package.exists(diagram_path):
                 continue
@@ -1130,10 +1131,10 @@ class PPTXReader:
 
     def _diagram_texts(self, diagram_root) -> List[str]:
         texts = []
-        for text_container in diagram_root.findall(".//dgm:t", namespaces=NS):
+        for text_container in diagram_root.findall(QN[".//dgm:t"]):
             paragraph_texts = []
-            for p_elem in text_container.findall("a:p", namespaces=NS):
-                text = "".join(node.text or "" for node in p_elem.findall(".//a:t", namespaces=NS)).strip()
+            for p_elem in text_container.findall(QN["a:p"]):
+                text = "".join(node.text or "" for node in p_elem.findall(QN[".//a:t"])).strip()
                 if text:
                     paragraph_texts.append(text)
             if paragraph_texts:
@@ -1159,10 +1160,10 @@ class PPTXReader:
                 return Table()
             series_name = self._chart_series_name(series)
             # 분산형·거품형은 c:cat/c:val 대신 c:xVal/c:yVal 에 값을 둔다.
-            has_x_values = series.find("c:xVal", namespaces=NS) is not None
+            has_x_values = series.find(QN["c:xVal"]) is not None
             xy_flags.append(is_xy_series(series, parents))
             xy = xy or xy_flags[-1]
-            implicit_x.append(not has_x_values and series.find("c:cat", namespaces=NS) is None)
+            implicit_x.append(not has_x_values and series.find(QN["c:cat"]) is None)
             categories = self._chart_points(series, "c:cat", chart_root) or self._chart_points(series, "c:xVal", chart_root)
             values = self._chart_points(series, "c:val", chart_root) or self._chart_points(series, "c:yVal", chart_root)
             sizes.append(self._chart_points(series, "c:bubbleSize", chart_root))
@@ -1230,29 +1231,29 @@ class PPTXReader:
         return Table(rows=rows)
 
     def _chart_series_name(self, series) -> str:
-        tx = series.find("c:tx", namespaces=NS)
+        tx = series.find(QN["c:tx"])
         if tx is None:
             return ""
         text = " ".join(
             node.text or ""
-            for node in tx.findall(".//c:v", namespaces=NS)
+            for node in tx.findall(QN[".//c:v"])
             if node.text
         ).strip()
         if text:
             return text
         return " ".join(
             node.text or ""
-            for node in tx.findall(".//a:t", namespaces=NS)
+            for node in tx.findall(QN[".//a:t"])
             if node.text
         ).strip()
 
     def _chart_points(self, series, parent_path: str, chart_root=None) -> Dict[int, str]:
         points = {}
-        parent = series.find(parent_path, namespaces=NS)
+        parent = series.find(QN[parent_path])
         if parent is None:
             return points
         format_point = chart_point_formatter(parent, chart_root)
-        for point in parent.iterfind(".//c:pt", namespaces=NS):
+        for point in parent.iterfind(QN[".//c:pt"]):
             if not self._reserve_chart_resource(
                 "_chart_points_remaining",
                 1,
@@ -1264,7 +1265,7 @@ class PPTXReader:
                 index = int(point.get("idx", "0"))
             except ValueError:
                 index = len(points)
-            value = "".join(node.text or "" for node in point.findall("c:v", namespaces=NS)).strip()
+            value = "".join(node.text or "" for node in point.findall(QN["c:v"])).strip()
             if value:
                 points[index] = format_point(point, value)
         return points

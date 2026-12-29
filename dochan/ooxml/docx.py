@@ -15,7 +15,7 @@ from ..model.equation import Equation
 from ..model.header_footer import Comment, Footnote, HeaderFooter
 from ..model.image import Image
 from ..model.table import Cell, Table
-from .package import OOXMLPackage
+from .package import OOXMLPackage, QualifiedNames
 from .math import _omml_to_latex
 
 # 문서당 이미지 바이너리 추출 총량 상한 (메모리 방어)
@@ -45,6 +45,16 @@ NS = {
     "m": M_NS,
     "dgm": DGM_NS,
 }
+QN = QualifiedNames(NS)
+# 내용만 감싸는 요소. 문단·표·셀을 찾을 때 안으로 들어간다.
+_ROW_WRAPPERS = frozenset(QN["w:" + name] for name in ("sdt", "sdtContent", "smartTag", "ins"))
+_BLOCK_WRAPPERS = _ROW_WRAPPERS | {QN["w:moveTo"]}
+_RUN_WRAPPERS = _BLOCK_WRAPPERS | {QN["w:fldSimple"]}
+_REMOVED_CONTENT = frozenset((QN["w:del"], QN["w:moveFrom"]))
+_IMAGE_TAGS = frozenset((QN["a:blip"], QN["v:imagedata"]))
+# _drawing_runs 가 무엇이든 내거나 진단을 남길 수 있는 요소(차트는 이름으로 따로 본다).
+_DRAWING_TAGS = _IMAGE_TAGS | {
+    QN[name] for name in ("a:graphicData", "dgm:relIds", "w:txbxContent", "m:oMath", "m:oMathPara", "wp:docPr")}
 MAX_NESTED_TABLE_DEPTH = 32
 MAX_TABLE_CELLS = 200000
 MAX_STRUCTURE_DEPTH = 64
@@ -52,6 +62,7 @@ MAX_NUMBERING_VALUE = 100000
 MAX_NUMBERING_LEVEL = 8
 MAX_NUMBERING_TEMPLATE_CHARS = 256
 MAX_IMAGE_ASSET_REFS = 10000
+MAX_CACHED_RUN_STYLES = 4096
 MAX_DIAGNOSTIC_PATH_CHARS = 256
 MAX_DOCUMENT_CHARTS = 128
 MAX_SMARTART_PARTS = 128
@@ -203,6 +214,15 @@ def _resolve_internal_target(base_dir: str, target: str) -> str:
     return resolve(slash_target)
 
 
+def _has_drawing_content(elem) -> bool:
+    """w:rPr 처럼 그릴 것이 없는 요소를 노드별 갈래 판정 전에 걸러 낸다."""
+    for node in elem.iter():
+        tag = node.tag
+        if tag in _DRAWING_TAGS or (isinstance(tag, str) and tag.endswith("chart")):
+            return True
+    return False
+
+
 @dataclass
 class _NumberingLevel:
     fmt: str = "decimal"
@@ -265,9 +285,8 @@ class DOCXReader:
                 self._alt_chunk_data = self._read_alt_chunk_data(package, self._document_relationships)
                 self._image_data_cache = self._preload_image_bytes(package)
                 self._record_embedded_relationship_assets(package)
-                self._paragraph_styles = self._read_paragraph_styles(package)
+                self._read_styles(package)
                 self._chart_parts = self._read_chart_parts(package)
-                self._read_run_styles(package)
                 numbering = self._read_numbering(package)
                 self._numbering = numbering
                 self._notes = {
@@ -297,7 +316,7 @@ class DOCXReader:
         section = Section(
             provenance=Provenance(source_format="docx", section=0, path=self._document_part)
         )
-        body = root.find("w:body", namespaces=NS)
+        body = root.find(QN["w:body"])
         if body is None:
             self._parents.clear()
             self._sibling_positions.clear()
@@ -338,12 +357,13 @@ class DOCXReader:
             self._parents = {}
         if not hasattr(self, "_sibling_positions"):
             self._sibling_positions = {}
-        if root not in self._parents:
+        parents, positions = self._parents, self._sibling_positions
+        if root not in parents:
             for parent in root.iter():
                 for position, child in enumerate(parent):
-                    self._parents[child] = parent
-                    self._sibling_positions[child] = position
-            self._parents[root] = None
+                    parents[child] = parent
+                    positions[child] = position
+            parents[root] = None
 
     def _parse_block_elements(
         self,
@@ -360,7 +380,7 @@ class DOCXReader:
         self._register_tree(container)
         elements = []
         for child in container:
-            if child.tag == f"{{{W_NS}}}p":
+            if child.tag == QN["w:p"]:
                 para = self._parse_paragraph(
                     child,
                     paragraph_index_ref[0],
@@ -373,36 +393,30 @@ class DOCXReader:
                     if isinstance(block, (Paragraph, Image)):
                         sources[id(block)] = child
                 elements.extend(blocks)
-            elif child.tag in (f"{{{M_NS}}}oMathPara", f"{{{M_NS}}}oMath"):
+            elif child.tag in (QN["m:oMathPara"], QN["m:oMath"]):
                 elements.extend(self._equations_in(child, include_self=True))
-            elif child.tag == f"{{{W_NS}}}commentRangeEnd":
+            elif child.tag == QN["w:commentRangeEnd"]:
                 annotation = self._comment_annotation(_w_attr(child, "id"))
                 if annotation:
                     elements.append(Paragraph(runs=[TextRun(text=annotation)]))
-            elif child.tag == f"{{{W_NS}}}altChunk":
+            elif child.tag == QN["w:altChunk"]:
                 alt_chunk_elements = self._parse_alt_chunk(child, paragraph_index_ref[0])
                 paragraph_index_ref[0] += len(alt_chunk_elements)
                 elements.extend(alt_chunk_elements)
-            elif child.tag == f"{{{W_NS}}}tbl":
+            elif child.tag == QN["w:tbl"]:
                 table = self._parse_table(
                     child, paragraph_index_ref[0], structure_depth=depth)
                 sources[id(table)] = child
                 elements.append(table)
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-                f"{{{W_NS}}}moveTo",
-            ):
+            elif child.tag in _BLOCK_WRAPPERS:
                 elements.extend(
                     self._parse_block_elements(
                         child, paragraph_index_ref, numbering, sources, image_targets, depth + 1,
                     )
                 )
-            elif child.tag == f"{{{W_NS}}}moveFrom":
+            elif child.tag == QN["w:moveFrom"]:
                 continue
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(child)
                 elements.extend(
                     self._parse_block_elements(
@@ -461,8 +475,8 @@ class DOCXReader:
         return elements
 
     def _caption_kind(self, elem):
-        instructions = ["".join(n.text or "" for n in elem.findall(".//w:instrText", namespaces=NS))]
-        instructions.extend(_w_attr(n, "instr") for n in elem.findall(".//w:fldSimple", namespaces=NS))
+        instructions = ["".join(n.text or "" for n in elem.iter(QN["w:instrText"]))]
+        instructions.extend(_w_attr(n, "instr") for n in elem.iter(QN["w:fldSimple"]))
         for instruction in instructions:
             match = re.search(r"\bSEQ\s+(?:\"([^\"]+)\"|([^\s\\]+))", instruction, re.I)
             if match:
@@ -472,7 +486,7 @@ class DOCXReader:
                 if name in {"figure", "그림"}:
                     return "image"
                 return "" if name in {"equation", "수식"} else "any"
-        style = _w_attr(elem.find("w:pPr/w:pStyle", namespaces=NS), "val")
+        style = _w_attr(elem.find(QN["w:pPr/w:pStyle"]), "val")
         visited = set()
         while style and style not in visited and len(visited) < MAX_STRUCTURE_DEPTH:
             visited.add(style)
@@ -512,12 +526,10 @@ class DOCXReader:
 
     def _caption_neighbor(self, source, direction):
         """투명 래퍼만 건너뛰고 빈 문단을 포함한 실제 다음 블록을 찾는다."""
-        wrappers = {f"{{{W_NS}}}{name}" for name in
-                    ("sdt", "sdtContent", "smartTag", "ins", "moveTo")}
-        wrappers.update({f"{{{MC_NS}}}Choice", f"{{{MC_NS}}}Fallback"})
+        wrappers = _BLOCK_WRAPPERS | {QN["mc:Choice"], QN["mc:Fallback"]}
 
         def edge(node):
-            if node.tag == f"{{{MC_NS}}}AlternateContent":
+            if node.tag == QN["mc:AlternateContent"]:
                 return edge(self._alternate_content_preferred_child(node))
             if node.tag in wrappers:
                 children = list(node)
@@ -526,8 +538,8 @@ class DOCXReader:
                     if candidate is not None:
                         return candidate
                 return None
-            if node.tag in {f"{{{W_NS}}}sdtPr", f"{{{W_NS}}}sdtEndPr",
-                            f"{{{W_NS}}}del", f"{{{W_NS}}}moveFrom"}:
+            if node.tag in {QN["w:sdtPr"], QN["w:sdtEndPr"],
+                            QN["w:del"], QN["w:moveFrom"]}:
                 return None
             return node
 
@@ -545,7 +557,7 @@ class DOCXReader:
                 if candidate is not None:
                     return candidate
             current = parent
-            if current is None or current.tag not in wrappers | {f"{{{MC_NS}}}AlternateContent"}:
+            if current is None or current.tag not in wrappers | {QN["mc:AlternateContent"]}:
                 return None
         return None
 
@@ -567,7 +579,7 @@ class DOCXReader:
         }
 
     def _child_text(self, elem, path: str) -> str:
-        child = elem.find(path, namespaces=NS)
+        child = elem.find(QN[path])
         return (child.text or "").strip() if child is not None else ""
 
     def _core_property_elements(self, core_properties: Dict[str, str]) -> List[Paragraph]:
@@ -594,7 +606,7 @@ class DOCXReader:
     def _main_document_part(self, package: OOXMLPackage) -> str:
         if package.exists("_rels/.rels"):
             relationships = package.read_xml_part("_rels/.rels")
-            for rel in relationships.findall("rel:Relationship", namespaces=NS):
+            for rel in relationships.findall(QN["rel:Relationship"]):
                 if (rel.get("Type", "").endswith("/officeDocument")
                         and rel.get("TargetMode", "").lower() != "external"):
                     target = self._validated_internal_relationship_target(
@@ -636,7 +648,7 @@ class DOCXReader:
         root = package.read_xml_part(path)
         self._register_tree(root)
         notes = {}
-        for note_elem in root.findall(f"w:{note_type}", namespaces=NS):
+        for note_elem in root.findall(QN[f"w:{note_type}"]):
             note_id = _w_attr(note_elem, "id")
             if not note_id or note_id.startswith("-"):
                 continue
@@ -674,7 +686,7 @@ class DOCXReader:
         blocks = []
         paragraph_ref = [paragraph_index]
         for child in container:
-            if child.tag == f"{{{W_NS}}}p":
+            if child.tag == QN["w:p"]:
                 para = self._parse_paragraph(
                     child,
                     paragraph_ref[0],
@@ -687,7 +699,7 @@ class DOCXReader:
                     note_para_ids.extend(para_id for block in flow if isinstance(block, Paragraph))
                 blocks.extend(flow)
                 paragraph_ref[0] += 1
-            elif child.tag == f"{{{W_NS}}}tbl":
+            elif child.tag == QN["w:tbl"]:
                 blocks.append(
                     self._parse_table(
                         child,
@@ -695,21 +707,15 @@ class DOCXReader:
                         structure_depth=depth,
                     )
                 )
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-                f"{{{W_NS}}}moveTo",
-            ):
+            elif child.tag in _BLOCK_WRAPPERS:
                 nested = self._parse_note_blocks(
                     child, paragraph_ref[0], path, note_para_ids, depth + 1,
                 )
                 paragraph_ref[0] += sum(isinstance(item, Paragraph) for item in nested)
                 blocks.extend(nested)
-            elif child.tag == f"{{{W_NS}}}moveFrom":
+            elif child.tag == QN["w:moveFrom"]:
                 continue
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 nested = self._parse_note_blocks(
                     self._alternate_content_preferred_child(child),
                     paragraph_ref[0],
@@ -730,7 +736,7 @@ class DOCXReader:
             for para_id in getattr(comment, "paragraph_ids", []):
                 paragraph_to_comment_id[para_id] = comment_id
 
-        for comment_ex in root.findall("w15:commentEx", namespaces=NS):
+        for comment_ex in root.findall(QN["w15:commentEx"]):
             para_id = _w15_attr(comment_ex, "paraId")
             parent_para_id = _w15_attr(comment_ex, "paraIdParent")
             if not para_id or not parent_para_id:
@@ -752,12 +758,12 @@ class DOCXReader:
         headers = []
         footers = []
         seen = set()
-        for sect_pr in document_root.findall(".//w:sectPr", namespaces=NS):
+        for sect_pr in document_root.findall(QN[".//w:sectPr"]):
             for ref_name, hf_type, target_list in (
                 ("headerReference", "header", headers),
                 ("footerReference", "footer", footers),
             ):
-                for ref in sect_pr.findall(f"w:{ref_name}", namespaces=NS):
+                for ref in sect_pr.findall(QN[f"w:{ref_name}"]):
                     rel_id = _r_attr(ref, "id")
                     path = getattr(self, "_document_relationships", {}).get(rel_id, "")
                     key = (hf_type, path)
@@ -791,7 +797,7 @@ class DOCXReader:
             return []
         paragraphs = []
         for child in container:
-            if child.tag == f"{{{W_NS}}}p":
+            if child.tag == QN["w:p"]:
                 para = self._parse_paragraph(
                     child,
                     paragraph_index_ref[0],
@@ -800,21 +806,15 @@ class DOCXReader:
                 )
                 paragraph_index_ref[0] += 1
                 paragraphs.extend(self._paragraph_flow(para))
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-                f"{{{W_NS}}}moveTo",
-            ):
+            elif child.tag in _BLOCK_WRAPPERS:
                 paragraphs.extend(
                     self._parse_header_footer_paragraphs(
                         child, paragraph_index_ref, path, depth + 1,
                     )
                 )
-            elif child.tag == f"{{{W_NS}}}moveFrom":
+            elif child.tag == QN["w:moveFrom"]:
                 continue
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(child)
                 paragraphs.extend(
                     self._parse_header_footer_paragraphs(
@@ -827,34 +827,34 @@ class DOCXReader:
         if not package.exists("word/numbering.xml"):
             return {}
         root = package.read_xml_part("word/numbering.xml")
-        abstract_levels: Dict[Tuple[str, str], _NumberingLevel] = {}
-        for abstract in root.findall("w:abstractNum", namespaces=NS):
+        abstract_levels: Dict[str, Dict[str, _NumberingLevel]] = {}
+        for abstract in root.findall(QN["w:abstractNum"]):
             abstract_id = _w_attr(abstract, "abstractNumId")
-            for level in abstract.findall("w:lvl", namespaces=NS):
+            for level in abstract.findall(QN["w:lvl"]):
                 ilvl = self._validated_numbering_level(
                     _w_attr(level, "ilvl") or "0",
                 )
                 if ilvl is None:
                     continue
-                fmt = _w_attr(level.find("w:numFmt", namespaces=NS), "val") or "decimal"
-                text = _w_attr(level.find("w:lvlText", namespaces=NS), "val") or "%1."
+                fmt = _w_attr(level.find(QN["w:numFmt"]), "val") or "decimal"
+                text = _w_attr(level.find(QN["w:lvlText"]), "val") or "%1."
                 if len(text) > MAX_NUMBERING_TEMPLATE_CHARS:
                     self._record_numbering_template_limit()
                     text = "%1."
-                start_raw = _w_attr(level.find("w:start", namespaces=NS), "val") or "1"
+                start_raw = _w_attr(level.find(QN["w:start"]), "val") or "1"
                 start = self._validated_numbering_value(
                     start_raw,
                     "start value",
                 )
-                abstract_levels[(abstract_id, ilvl)] = _NumberingLevel(fmt=fmt, text=text, start=start)
+                abstract_levels.setdefault(abstract_id, {})[ilvl] = _NumberingLevel(
+                    fmt=fmt, text=text, start=start)
 
         levels: Dict[Tuple[str, str], _NumberingLevel] = {}
-        for num in root.findall("w:num", namespaces=NS):
+        for num in root.findall(QN["w:num"]):
             num_id = _w_attr(num, "numId")
-            abstract_id = _w_attr(num.find("w:abstractNumId", namespaces=NS), "val")
-            for (candidate_id, ilvl), level in abstract_levels.items():
-                if candidate_id == abstract_id:
-                    levels[(num_id, ilvl)] = level
+            abstract_id = _w_attr(num.find(QN["w:abstractNumId"]), "val")
+            for ilvl, level in abstract_levels.get(abstract_id, {}).items():
+                levels[(num_id, ilvl)] = level
         return levels
 
     def _validated_numbering_level(self, raw_value: str) -> Optional[str]:
@@ -908,56 +908,72 @@ class DOCXReader:
         if errors is not None and error not in errors:
             errors.append(error)
 
-    def _read_paragraph_styles(self, package: OOXMLPackage) -> Dict[str, str]:
-        if not package.exists("word/styles.xml"):
+    def _read_styles(self, package: OOXMLPackage) -> None:
+        root = package.read_xml_part("word/styles.xml") if package.exists("word/styles.xml") else None
+        self._paragraph_styles = self._read_paragraph_styles(root)
+        self._read_run_styles(root)
+
+    def _read_paragraph_styles(self, root) -> Dict[str, str]:
+        if root is None:
             return {}
-        root = package.read_xml_part("word/styles.xml")
         styles = {}
         self._caption_styles = set()
-        for style in root.findall("w:style", namespaces=NS):
+        for style in root.findall(QN["w:style"]):
             if _w_attr(style, "type") != "paragraph":
                 continue
             style_id = _w_attr(style, "styleId")
             if not style_id:
                 continue
-            name = _w_attr(style.find("w:name", namespaces=NS), "val")
+            name = _w_attr(style.find(QN["w:name"]), "val")
             if name.casefold() == "caption":
                 self._caption_styles.add(style_id)
-            based_on = _w_attr(style.find("w:basedOn", namespaces=NS), "val")
+            based_on = _w_attr(style.find(QN["w:basedOn"]), "val")
             styles[style_id] = based_on
         return styles
 
-    def _read_run_styles(self, package: OOXMLPackage) -> None:
+    def _read_run_styles(self, root) -> None:
         self._style_definitions = {}
+        self._inherited_run_styles = {}
         self._default_paragraph_style = ""
         self._default_run_style = _RunStyle()
-        if not package.exists("word/styles.xml"):
+        if root is None:
             return
-        root = package.read_xml_part("word/styles.xml")
         self._default_run_style = self._run_style_from_rpr(
-            root.find("w:docDefaults/w:rPrDefault/w:rPr", namespaces=NS))
-        for style in root.findall("w:style", namespaces=NS):
+            root.find(QN["w:docDefaults/w:rPrDefault/w:rPr"]))
+        for style in root.findall(QN["w:style"]):
             kind = _w_attr(style, "type")
             style_id = _w_attr(style, "styleId")
             if kind not in {"paragraph", "character"} or not style_id:
                 continue
-            r_pr = style.find("w:rPr", namespaces=NS)
+            r_pr = style.find(QN["w:rPr"])
             self._style_definitions[style_id] = (
-                _w_attr(style.find("w:basedOn", namespaces=NS), "val"), r_pr)
+                _w_attr(style.find(QN["w:basedOn"]), "val"), r_pr)
             if kind == "paragraph" and _w_attr(style, "default") in {"1", "true", "on"}:
                 self._default_paragraph_style = style_id
 
-    def _inherited_run_style(self, r_elem, r_pr):
-        style = replace(getattr(self, "_default_run_style", _RunStyle()))
-        paragraph = next((node for node in etree.ancestors(r_elem, self._parents)
-                          if node.tag == f"{{{W_NS}}}p"), None)
+    def _inherited_run_style(self, r_elem, r_pr) -> _RunStyle:
+        """런이 물려받는 서식. 결과는 같은 스타일 조합끼리 공유하므로 고치지 않는다."""
+        paragraph = self._parents.get(r_elem)
+        while paragraph is not None and paragraph.tag != QN["w:p"]:
+            paragraph = self._parents.get(paragraph)
         paragraph_style = ""
         if paragraph is not None:
-            paragraph_style = _w_attr(paragraph.find("w:pPr/w:pStyle", namespaces=NS), "val")
+            paragraph_style = _w_attr(paragraph.find(QN["w:pPr/w:pStyle"]), "val")
         paragraph_style = paragraph_style or getattr(self, "_default_paragraph_style", "")
-        character_style = _w_attr(r_pr.find("w:rStyle", namespaces=NS), "val") if r_pr is not None else ""
+        character_style = _w_attr(r_pr.find(QN["w:rStyle"]), "val") if r_pr is not None else ""
+        cache = getattr(self, "_inherited_run_styles", {})
+        key = (paragraph_style, character_style)
+        style = cache.get(key)
+        if style is None:
+            style = self._cascaded_run_style(key)
+            if len(cache) < MAX_CACHED_RUN_STYLES:
+                cache[key] = style
+        return style
+
+    def _cascaded_run_style(self, style_ids) -> _RunStyle:
+        style = replace(getattr(self, "_default_run_style", _RunStyle()))
         definitions = getattr(self, "_style_definitions", {})
-        for style_id in (paragraph_style, character_style):
+        for style_id in style_ids:
             chain, visited = [], set()
             while style_id in definitions and style_id not in visited and len(chain) < MAX_STRUCTURE_DEPTH:
                 visited.add(style_id)
@@ -976,12 +992,12 @@ class DOCXReader:
                 # ISO 29500 toggle properties invert at style levels, whereas
                 # direct run properties below assign the final on/off value.
                 for tag, attr in (("b", "bold"), ("i", "italic"), ("strike", "strikeout")):
-                    if _w_on_off_enabled(properties.find("w:" + tag, namespaces=NS)):
+                    if _w_on_off_enabled(properties.find(QN["w:" + tag])):
                         setattr(style, attr, not getattr(style, attr))
-                underline = properties.find("w:u", namespaces=NS)
+                underline = properties.find(QN["w:u"])
                 if underline is not None:
                     style.underline = _w_on_off_enabled(underline, false_values={"none"})
-                align = properties.find("w:vertAlign", namespaces=NS)
+                align = properties.find(QN["w:vertAlign"])
                 if align is not None:
                     value = _w_attr(align, "val")
                     style.superscript, style.subscript = value == "superscript", value == "subscript"
@@ -991,13 +1007,13 @@ class DOCXReader:
         style = _RunStyle()
         if r_pr is None:
             return style
-        style.bold = _w_on_off_enabled(r_pr.find("w:b", namespaces=NS))
-        style.italic = _w_on_off_enabled(r_pr.find("w:i", namespaces=NS))
+        style.bold = _w_on_off_enabled(r_pr.find(QN["w:b"]))
+        style.italic = _w_on_off_enabled(r_pr.find(QN["w:i"]))
         style.underline = _w_on_off_enabled(
-            r_pr.find("w:u", namespaces=NS), false_values={"none"},
+            r_pr.find(QN["w:u"]), false_values={"none"},
         )
-        style.strikeout = _w_on_off_enabled(r_pr.find("w:strike", namespaces=NS))
-        vert_align = r_pr.find("w:vertAlign", namespaces=NS)
+        style.strikeout = _w_on_off_enabled(r_pr.find(QN["w:strike"]))
+        vert_align = r_pr.find(QN["w:vertAlign"])
         if vert_align is not None:
             value = _w_attr(vert_align, "val")
             style.superscript = value == "superscript"
@@ -1010,7 +1026,7 @@ class DOCXReader:
             return {}
         root = package.read_xml_part(rels_path)
         relationships = {}
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_id = rel.get("Id", "")
             rel_type = rel.get("Type", "")
             target = rel.get("Target", "")
@@ -1069,10 +1085,10 @@ class DOCXReader:
                 self._smartart_bytes += size
                 root = package.read_xml_part(target)
                 texts = []
-                for container in root.iter(f"{{{DGM_NS}}}t"):
+                for container in root.iter(QN["dgm:t"]):
                     paragraphs = []
-                    for para in container.findall("a:p", namespaces=NS):
-                        text = "".join(node.text or "" for node in para.iter(f"{{{A_NS}}}t")).strip()
+                    for para in container.findall(QN["a:p"]):
+                        text = "".join(node.text or "" for node in para.iter(QN["a:t"])).strip()
                         if text:
                             paragraphs.append(text)
                     if paragraphs:
@@ -1140,7 +1156,7 @@ class DOCXReader:
         stack = [elem]
         while stack:
             node = stack.pop()
-            if node.tag == "{%s}AlternateContent" % MC_NS:
+            if node.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(node)
                 if preferred is not node:
                     stack.append(preferred)
@@ -1195,7 +1211,7 @@ class DOCXReader:
         root = package.read_xml_part(rels_path)
         relationships = {}
         part_dir = posixpath.dirname(part_path)
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_id = rel.get("Id", "")
             rel_type = rel.get("Type", "")
             target = rel.get("Target", "")
@@ -1325,7 +1341,7 @@ class DOCXReader:
         if not package.exists(rels_path):
             return
         root = package.read_xml_part(rels_path)
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             rel_type = rel.get("Type", "")
             if not (rel_type.endswith("/oleObject") or rel_type.endswith("/package")):
                 continue
@@ -1344,14 +1360,14 @@ class DOCXReader:
                 self._record_embedded_asset(rel_id, source_path, rel_type)
 
     def _apply_numbering(self, para: Paragraph, p_elem, numbering: Dict[Tuple[str, str], _NumberingLevel]):
-        num_pr = p_elem.find("w:pPr/w:numPr", namespaces=NS)
+        num_pr = p_elem.find(QN["w:pPr/w:numPr"])
         if num_pr is None:
             return
-        num_id = _w_attr(num_pr.find("w:numId", namespaces=NS), "val")
+        num_id = _w_attr(num_pr.find(QN["w:numId"]), "val")
         # numId=0 cancels numbering; absent definitions do not consume levels.
         if not num_id or num_id == "0":
             return
-        raw_level = _w_attr(num_pr.find("w:ilvl", namespaces=NS), "val") or "0"
+        raw_level = _w_attr(num_pr.find(QN["w:ilvl"]), "val") or "0"
         level_key = raw_level.strip().lstrip("0") or "0"
         level = numbering.get((num_id, level_key))
         if level is None:
@@ -1486,7 +1502,7 @@ class DOCXReader:
         return "".join(result)
 
     def _heading_level(self, p_elem) -> int:
-        p_style = p_elem.find("w:pPr/w:pStyle", namespaces=NS)
+        p_style = p_elem.find(QN["w:pPr/w:pStyle"])
         style = _w_attr(p_style, "val")
         return self._style_heading_level(style)
 
@@ -1518,9 +1534,9 @@ class DOCXReader:
         runs = []
         direct_equations = set()
         for child in p_elem:
-            if child.tag == f"{{{W_NS}}}r":
+            if child.tag == QN["w:r"]:
                 runs.extend(self._parse_run(child, depth))
-            elif child.tag == f"{{{W_NS}}}hyperlink":
+            elif child.tag == QN["w:hyperlink"]:
                 hyperlink_runs = self._parse_runs(child, depth + 1)
                 target = self._hyperlink_target(child)
                 if target and hyperlink_runs:
@@ -1531,13 +1547,13 @@ class DOCXReader:
                     else:
                         hyperlink_runs[-1].text = f"{hyperlink_runs[-1].text} <{target}>"
                 runs.extend(hyperlink_runs)
-            elif child.tag == f"{{{W_NS}}}bookmarkStart":
+            elif child.tag == QN["w:bookmarkStart"]:
                 bookmark_marker = self._bookmark_marker(child)
                 if bookmark_marker:
                     marker = TextRun(text=bookmark_marker)
                     marker._bookmark_annotation = True
                     runs.append(marker)
-            elif child.tag == f"{{{W_NS}}}commentRangeEnd":
+            elif child.tag == QN["w:commentRangeEnd"]:
                 comment_id = _w_attr(child, "id")
                 annotation = self._comment_annotation(comment_id)
                 if annotation:
@@ -1549,35 +1565,24 @@ class DOCXReader:
                         runs[-1].text = f"{runs[-1].text} {annotation}"
                     else:
                         runs.append(TextRun(text=annotation))
-            elif child.tag == f"{{{W_NS}}}commentRangeStart":
+            elif child.tag == QN["w:commentRangeStart"]:
                 continue
-            elif child.tag == f"{{{W_NS}}}ins":
-                runs.extend(self._parse_runs(child, depth + 1))
-            elif child.tag == f"{{{W_NS}}}moveTo":
-                runs.extend(self._parse_runs(child, depth + 1))
-            elif child.tag == f"{{{W_NS}}}moveFrom":
+            elif child.tag in _REMOVED_CONTENT:
                 continue
-            elif child.tag == f"{{{W_NS}}}del":
-                continue
-            elif child.tag == f"{{{M_NS}}}oMath":
+            elif child.tag == QN["m:oMath"]:
                 for equation in self._equations_in(child, include_self=True):
                     run = TextRun(text=equation.latex, equation=equation)
                     direct_equations.add(id(run))
                     runs.append(run)
-            elif child.tag == f"{{{M_NS}}}oMathPara":
+            elif child.tag == QN["m:oMathPara"]:
                 run = TextRun()
                 run._flow_elements = self._equations_in(child, include_self=True)
                 runs.append(run)
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(child)
                 if preferred is not child:
                     runs.extend(self._parse_runs(preferred, depth + 1))
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}fldSimple",
-            ):
+            elif child.tag in _RUN_WRAPPERS:
                 runs.extend(self._parse_runs(child, depth + 1))
         # Place visible anchors at the containing paragraph's front so an
         # anchor inside a word (also inside w:ins/sdt) preserves that word.
@@ -1652,31 +1657,31 @@ class DOCXReader:
             text_parts.clear()
 
         for child in r_elem:
-            if child.tag == f"{{{W_NS}}}t":
+            if child.tag == QN["w:t"]:
                 text_parts.append(child.text or "")
-            elif child.tag in (f"{{{W_NS}}}tab", f"{{{W_NS}}}ptab"):
+            elif child.tag in (QN["w:tab"], QN["w:ptab"]):
                 text_parts.append("\t")
-            elif child.tag in (f"{{{W_NS}}}br", f"{{{W_NS}}}cr"):
+            elif child.tag in (QN["w:br"], QN["w:cr"]):
                 text_parts.append("\n")
-            elif child.tag == f"{{{W_NS}}}fldChar":
+            elif child.tag == QN["w:fldChar"]:
                 checkbox_marker = self._form_checkbox_marker(child)
                 if checkbox_marker:
                     text_parts.append(checkbox_marker)
-            elif child.tag == f"{{{W_NS}}}footnoteReference":
+            elif child.tag == QN["w:footnoteReference"]:
                 number = self._register_note_reference(
                     "footnote", _w_attr(child, "id"),
                 )
                 if number is not None:
                     flush_text()
                     segments.append((f"[{number}]", "footnote", number))
-            elif child.tag == f"{{{W_NS}}}endnoteReference":
+            elif child.tag == QN["w:endnoteReference"]:
                 number = self._register_note_reference(
                     "endnote", _w_attr(child, "id"),
                 )
                 if number is not None:
                     flush_text()
                     segments.append((f"[{number}]", "endnote", number))
-            elif child.tag == f"{{{W_NS}}}commentReference":
+            elif child.tag == QN["w:commentReference"]:
                 if _w_attr(child, "id") in getattr(self, "_annotated_comments", set()):
                     continue
                 number = self._register_comment_reference(_w_attr(child, "id"))
@@ -1701,7 +1706,7 @@ class DOCXReader:
         if not segments:
             return []
 
-        r_pr = r_elem.find("w:rPr", namespaces=NS)
+        r_pr = r_elem.find(QN["w:rPr"])
         runs = []
         for text, note_type, note_number in segments:
             if note_type == "flow":
@@ -1728,10 +1733,10 @@ class DOCXReader:
                 run.note_ref = note_number
             self._apply_run_style(run, self._inherited_run_style(r_elem, r_pr))
             if r_pr is not None:
-                bold = r_pr.find("w:b", namespaces=NS)
-                italic = r_pr.find("w:i", namespaces=NS)
-                underline = r_pr.find("w:u", namespaces=NS)
-                strikeout = r_pr.find("w:strike", namespaces=NS)
+                bold = r_pr.find(QN["w:b"])
+                italic = r_pr.find(QN["w:i"])
+                underline = r_pr.find(QN["w:u"])
+                strikeout = r_pr.find(QN["w:strike"])
                 if bold is not None:
                     run.bold = _w_on_off_enabled(bold)
                 if italic is not None:
@@ -1742,7 +1747,7 @@ class DOCXReader:
                     )
                 if strikeout is not None:
                     run.strikeout = _w_on_off_enabled(strikeout)
-                vert_align = r_pr.find("w:vertAlign", namespaces=NS)
+                vert_align = r_pr.find(QN["w:vertAlign"])
                 if vert_align is not None:
                     value = _w_attr(vert_align, "val")
                     run.superscript = value == "superscript"
@@ -1752,27 +1757,29 @@ class DOCXReader:
 
     def _drawing_runs(self, elem, depth):
         """그룹 도형의 텍스트·차트·이미지를 선택된 XML 갈래에서 한 번 읽는다."""
+        if not _has_drawing_content(elem):
+            return
         stack = [elem]
-        anchored = elem.find(".//wp:anchor", namespaces=NS) is not None
+        anchored = elem.find(QN[".//wp:anchor"]) is not None
         while stack:
             node = stack.pop()
-            if node.tag == f"{{{MC_NS}}}AlternateContent":
+            if node.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(node)
                 if preferred is not node:
                     stack.append(preferred)
                     continue
-            if (node.tag == f"{{{A_NS}}}graphicData" and node.get("uri") == DGM_NS
-                    and node.find("dgm:relIds", namespaces=NS) is None):
+            if (node.tag == QN["a:graphicData"] and node.get("uri") == DGM_NS
+                    and node.find(QN["dgm:relIds"]) is None):
                 self._smartart_warning("diagramData relationship missing")
-            if node.tag == f"{{{DGM_NS}}}relIds":
+            if node.tag == QN["dgm:relIds"]:
                 run = TextRun()
                 run._flow_elements = self._smartart_blocks(node)
                 yield run
                 continue
-            if node.tag == f"{{{W_NS}}}txbxContent":
+            if node.tag == QN["w:txbxContent"]:
                 paragraphs = []
                 for p_elem, paragraph_depth in self._textbox_paragraphs(node, depth):
-                    if p_elem.tag == f"{{{W_NS}}}tbl":
+                    if p_elem.tag == QN["w:tbl"]:
                         run = TextRun()
                         run._flow_elements = [self._parse_table(p_elem, 0, structure_depth=paragraph_depth)]
                         paragraphs.append([run])
@@ -1802,13 +1809,13 @@ class DOCXReader:
                 if paragraphs:
                     yield boundary
                 continue
-            if node.tag in {f"{{{W_NS}}}del", f"{{{W_NS}}}moveFrom"}:
+            if node.tag in _REMOVED_CONTENT:
                 continue
-            if node.tag == f"{{{M_NS}}}oMath":
+            if node.tag == QN["m:oMath"]:
                 for equation in self._equations_in(node, include_self=True):
                     yield TextRun(text=equation.latex, equation=equation)
                 continue
-            if node.tag == f"{{{M_NS}}}oMathPara":
+            if node.tag == QN["m:oMathPara"]:
                 run = TextRun()
                 run._flow_elements = self._equations_in(node, include_self=True)
                 yield run
@@ -1820,7 +1827,7 @@ class DOCXReader:
                     run._flow_elements = blocks
                     yield run
                 continue
-            if node.tag in {f"{{{A_NS}}}blip", f"{{{V_NS}}}imagedata"}:
+            if node.tag in _IMAGE_TAGS:
                 image_start = len(getattr(self, "_image_elements", []))
                 reference = self._image_reference(node)
                 if reference:
@@ -1831,11 +1838,11 @@ class DOCXReader:
                     run._flow_elements = images
                     yield run
                 continue
-            if node.tag == f"{{{WP_NS}}}docPr":
+            if node.tag == QN["wp:docPr"]:
                 # 이미지 설명은 _image_reference가 참조의 대체 텍스트로 낸다.
                 # 이미지 없는 도형의 설명은 종전처럼 본문에 남긴다.
                 parent = self._parents.get(node)
-                blip = parent.find(".//a:blip", namespaces=NS) if parent is not None else None
+                blip = parent.find(QN[".//a:blip"]) if parent is not None else None
                 rel_id = _r_attr(blip, "embed")
                 if rel_id and (getattr(self, "_active_relationships", {}).get(rel_id) or
                                getattr(self, "_document_relationships", {}).get(rel_id)):
@@ -1850,33 +1857,32 @@ class DOCXReader:
         """글상자 본문의 문단과 표를 문서 순서대로 낸다. 표는 통째로 내고 안으로 들어가지 않는다."""
         if not self._structure_depth_allowed(depth):
             return
-        blocks = {f"{{{W_NS}}}p", f"{{{W_NS}}}tbl"}
-        wrappers = {f"{{{W_NS}}}{name}" for name in
-                    ("sdt", "sdtContent", "smartTag", "ins", "moveTo", "tr", "tc")}
+        blocks = (QN["w:p"], QN["w:tbl"])
+        wrappers = _BLOCK_WRAPPERS | {QN["w:tr"], QN["w:tc"]}
         for child in container:
             if child.tag in blocks:
                 yield child, depth
             elif child.tag in wrappers:
                 yield from self._textbox_paragraphs(child, depth + 1)
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 yield from self._textbox_paragraphs(
                     self._alternate_content_preferred_child(child), depth + 1)
 
     def _alternate_content_preferred_child(self, elem):
-        if elem.tag != f"{{{MC_NS}}}AlternateContent":
+        if elem.tag != QN["mc:AlternateContent"]:
             return elem
-        choice = elem.find("mc:Choice", namespaces=NS)
+        choice = elem.find(QN["mc:Choice"])
         if choice is not None:
             return choice
-        fallback = elem.find("mc:Fallback", namespaces=NS)
+        fallback = elem.find(QN["mc:Fallback"])
         return fallback if fallback is not None else elem
 
     def _form_checkbox_marker(self, fld_char) -> str:
-        check_box = fld_char.find("w:ffData/w:checkBox", namespaces=NS)
+        check_box = fld_char.find(QN["w:ffData/w:checkBox"])
         if check_box is None:
             return ""
-        checked = check_box.find("w:checked", namespaces=NS)
-        default = check_box.find("w:default", namespaces=NS)
+        checked = check_box.find(QN["w:checked"])
+        default = check_box.find(QN["w:default"])
         value = _w_attr(checked, "val") if checked is not None else _w_attr(default, "val")
         if checked is not None and value == "":
             value = "1"
@@ -1890,11 +1896,11 @@ class DOCXReader:
             node, depth = stack.pop()
             if not self._structure_depth_allowed(depth):
                 continue
-            if node.tag in {f"{{{W_NS}}}del", f"{{{W_NS}}}moveFrom"}:
+            if node.tag in _REMOVED_CONTENT:
                 continue
-            if node.tag == f"{{{M_NS}}}oMath":
+            if node.tag == QN["m:oMath"]:
                 omaths.append(node)
-            elif node.tag == f"{{{MC_NS}}}AlternateContent":
+            elif node.tag == QN["mc:AlternateContent"]:
                 preferred = self._alternate_content_preferred_child(node)
                 if preferred is not node:
                     stack.append((preferred, depth + 1))
@@ -1916,9 +1922,9 @@ class DOCXReader:
         run.subscript = run.subscript or style.subscript
 
     def _image_reference(self, elem) -> str:
-        image_elem = elem if elem.tag in {f"{{{A_NS}}}blip", f"{{{V_NS}}}imagedata"} else elem.find(".//a:blip", namespaces=NS)
+        image_elem = elem if elem.tag in _IMAGE_TAGS else elem.find(QN[".//a:blip"])
         if image_elem is None:
-            image_elem = elem.find(".//v:imagedata", namespaces=NS)
+            image_elem = elem.find(QN[".//v:imagedata"])
         if image_elem is None:
             return ""
         rel_id = _r_attr(image_elem, "embed") or _r_attr(image_elem, "id")
@@ -1928,11 +1934,11 @@ class DOCXReader:
         if not target:
             return ""
         context = elem
-        doc_pr = context.find(".//wp:docPr", namespaces=NS)
+        doc_pr = context.find(QN[".//wp:docPr"])
         while doc_pr is None and self._parents.get(context) is not None:
             context = self._parents[context]
-            doc_pr = context.find("wp:docPr", namespaces=NS)
-            if context.tag in {f"{{{W_NS}}}drawing", f"{{{W_NS}}}pict", f"{{{W_NS}}}txbxContent"}:
+            doc_pr = context.find(QN["wp:docPr"])
+            if context.tag in {QN["w:drawing"], QN["w:pict"], QN["w:txbxContent"]}:
                 break
         label = self._doc_pr_label(doc_pr)
         image_start = len(getattr(self, "_image_elements", []))
@@ -2015,7 +2021,7 @@ class DOCXReader:
         except Exception:
             return cache
         total = 0
-        for rel in root.findall("rel:Relationship", namespaces=NS):
+        for rel in root.findall(QN["rel:Relationship"]):
             if not rel.get("Type", "").endswith("/image"):
                 continue
             try:
@@ -2240,16 +2246,11 @@ class DOCXReader:
             return []
         rows = []
         for child in list(container):
-            if child.tag == f"{{{W_NS}}}tr":
+            if child.tag == QN["w:tr"]:
                 rows.append((child, structure_depth))
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-            ):
+            elif child.tag in _ROW_WRAPPERS:
                 rows.extend(self._iter_table_rows(child, structure_depth + 1))
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 rows.extend(
                     self._iter_table_rows(
                         self._alternate_content_preferred_child(child),
@@ -2265,16 +2266,11 @@ class DOCXReader:
             return []
         cells = []
         for child in list(container):
-            if child.tag == f"{{{W_NS}}}tc":
+            if child.tag == QN["w:tc"]:
                 cells.append((child, structure_depth))
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-            ):
+            elif child.tag in _ROW_WRAPPERS:
                 cells.extend(self._iter_row_cells(child, structure_depth + 1))
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 cells.extend(
                     self._iter_row_cells(
                         self._alternate_content_preferred_child(child),
@@ -2291,7 +2287,7 @@ class DOCXReader:
         )
 
     def _row_grid_before(self, tr_elem) -> int:
-        grid_before = tr_elem.find("w:trPr/w:gridBefore", namespaces=NS)
+        grid_before = tr_elem.find(QN["w:trPr/w:gridBefore"])
         if grid_before is None:
             return 0
         try:
@@ -2315,7 +2311,7 @@ class DOCXReader:
             return [], paragraph_index
         paragraphs = []
         for child in list(tc_elem):
-            if child.tag == f"{{{W_NS}}}p":
+            if child.tag == QN["w:p"]:
                 para = self._parse_paragraph(
                     child,
                     paragraph_index,
@@ -2324,13 +2320,13 @@ class DOCXReader:
                 )
                 paragraph_index += 1
                 paragraphs.extend(self._paragraph_flow(para))
-            elif child.tag in (f"{{{M_NS}}}oMath", f"{{{M_NS}}}oMathPara"):
+            elif child.tag in (QN["m:oMath"], QN["m:oMathPara"]):
                 paragraphs.extend(self._equations_in(child, include_self=True))
-            elif child.tag == f"{{{W_NS}}}commentRangeEnd":
+            elif child.tag == QN["w:commentRangeEnd"]:
                 annotation = self._comment_annotation(_w_attr(child, "id"))
                 if annotation:
                     paragraphs.append(Paragraph(runs=[TextRun(text=annotation)]))
-            elif child.tag == f"{{{W_NS}}}tbl":
+            elif child.tag == QN["w:tbl"]:
                 if table_depth >= MAX_NESTED_TABLE_DEPTH:
                     paragraphs.append(Paragraph(runs=[TextRun(text="[nested table omitted: depth limit exceeded]")]))
                     continue
@@ -2341,12 +2337,7 @@ class DOCXReader:
                     structure_depth,
                 )
                 paragraphs.append(table)
-            elif child.tag in (
-                f"{{{W_NS}}}sdt",
-                f"{{{W_NS}}}sdtContent",
-                f"{{{W_NS}}}smartTag",
-                f"{{{W_NS}}}ins",
-            ):
+            elif child.tag in _ROW_WRAPPERS:
                 nested_paragraphs, paragraph_index = self._parse_cell_paragraphs(
                     child,
                     paragraph_index,
@@ -2354,7 +2345,7 @@ class DOCXReader:
                     structure_depth + 1,
                 )
                 paragraphs.extend(nested_paragraphs)
-            elif child.tag == f"{{{MC_NS}}}AlternateContent":
+            elif child.tag == QN["mc:AlternateContent"]:
                 nested_paragraphs, paragraph_index = self._parse_cell_paragraphs(
                     self._alternate_content_preferred_child(child),
                     paragraph_index,
@@ -2365,7 +2356,7 @@ class DOCXReader:
         return paragraphs, paragraph_index
 
     def _cell_col_span(self, tc_elem) -> int:
-        grid_span = tc_elem.find("w:tcPr/w:gridSpan", namespaces=NS)
+        grid_span = tc_elem.find(QN["w:tcPr/w:gridSpan"])
         if grid_span is None:
             return 1
         try:
@@ -2379,7 +2370,7 @@ class DOCXReader:
         return value
 
     def _cell_vmerge(self, tc_elem) -> str:
-        vmerge = tc_elem.find("w:tcPr/w:vMerge", namespaces=NS)
+        vmerge = tc_elem.find(QN["w:tcPr/w:vMerge"])
         if vmerge is None:
             return ""
         value = _w_attr(vmerge, "val")

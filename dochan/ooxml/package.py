@@ -1,5 +1,6 @@
 """Safe helpers for Office Open XML ZIP packages."""
 import posixpath
+import re
 import zipfile
 import zlib
 from typing import List
@@ -17,6 +18,9 @@ MAX_XML_NAMESPACE_BINDINGS = 1000000
 MAX_COMPRESSION_RATIO = 2000
 MAX_ARCHIVE_UNCOMPRESSED_SIZE = 512 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 10000
+# 관계 파트는 한 문서에서 같은 것을 여러 번 읽는다. 작은 것만 최근 몇 개를 들고 있는다.
+MAX_CACHED_RELS_PARTS = 8
+MAX_CACHED_RELS_SIZE = 64 * 1024
 
 # ISO/IEC 29500-1 namespace names -> the Part 4 names used by our readers.
 # These are exact URI mappings, not a replacement of user text or ZIP bytes.
@@ -49,6 +53,27 @@ _STRICT_RELATIONSHIP = _STRICT_BASE + "officeDocument/relationships/"
 _TRANSITIONAL_RELATIONSHIP = _TRANSITIONAL_BASE + "officeDocument/2006/relationships/"
 _RELATIONSHIP_TAG = "{" + _TRANSITIONAL_BASE + "package/2006/relationships}Relationship"
 _GRAPHIC_DATA_TAG = "{" + _TRANSITIONAL_BASE + "drawingml/2006/main}graphicData"
+_STRICT_BASE_BYTES = _STRICT_BASE.encode()
+# 이미 정규화된 이름: 빈 조각이나 점으로 시작하는 조각, 역슬래시, NUL 이 없다.
+_PLAIN_PART_NAME = re.compile(r"[^./\\\0][^/\\\0]*(?:/[^./\\\0][^/\\\0]*)*")
+_PATH_PREFIX = re.compile(r"(\w+):")
+
+
+class QualifiedNames(dict):
+    """``QN["w:pPr/w:b"]`` -> ``"{uri}pPr/{uri}b"``, 경로마다 한 번만 펼친다.
+
+    find(path, namespaces=NS) 는 호출마다 NS 를 정렬하지만, 펼친 한 단계 경로는
+    ElementTree 의 C 구현이 바로 처리한다. 키는 소스에 적힌 경로뿐이라 늘어나지 않는다.
+    """
+
+    def __init__(self, namespaces):
+        super().__init__()
+        self._namespaces = namespaces
+
+    def __missing__(self, path):
+        name = _PATH_PREFIX.sub(lambda match: "{%s}" % self._namespaces[match[1]], path)
+        self[path] = name
+        return name
 
 
 def _transitional_name(name: str) -> str:
@@ -92,6 +117,8 @@ def _normalize_strict_tree(root):
 
 
 def _validate_part_name(name: str) -> str:
+    if _PLAIN_PART_NAME.fullmatch(name):
+        return name
     slash_name = name.replace("\\", "/")
     if ".." in slash_name.split("/"):
         raise ValueError(f"unsafe package path: {name}")
@@ -113,6 +140,7 @@ class OOXMLPackage:
         self._zip = None
         self._name_map = {}
         self._strict_parts = set()
+        self._rels_roots = {}
 
     def __enter__(self):
         from ..utils.zip_salvage import open_document_zip
@@ -120,6 +148,7 @@ class OOXMLPackage:
         self._zip = open_document_zip(self.file_path, self.errors, kind='ooxml')
         self._name_map = {}
         self._strict_parts = set()
+        self._rels_roots = {}
         try:
             infos = self._zip.infolist()
             if len(infos) > MAX_ARCHIVE_ENTRIES:
@@ -147,6 +176,7 @@ class OOXMLPackage:
         if self._zip:
             self._zip.close()
         self._zip = None
+        self._rels_roots = {}
         # 차트 resolver가 보관한 내장 ZIP 바이트와 희소 셀 캐시도 문서와 함께 해제한다.
         self._chart_reference_state = None
 
@@ -189,24 +219,41 @@ class OOXMLPackage:
             raise ValueError(f"package part could not be decoded: {safe_name}: {exc}") from exc
 
     def read_xml_part(self, name: str, recover: bool = False):
+        """XML 파트의 루트. 관계 트리는 다시 돌려줄 수 있으니 고치지 않는다."""
+        safe_name = _validate_part_name(name)
+        root = self._rels_roots.get(safe_name)
+        if root is not None:
+            return root
+        root = self._parse_xml_part(safe_name, recover)
+        # 이름은 믿지 않는다: 차트 파트는 읽는 쪽이 트리에 값을 채우므로 나눠 쓰면 예산 검사를 건너뛴다.
+        if (root is not None and not recover and safe_name.endswith(".rels")
+                and self.part_size(safe_name) <= MAX_CACHED_RELS_SIZE
+                and root.tag == _RELATIONSHIP_TAG + "s"
+                and all(child.tag == _RELATIONSHIP_TAG and not len(child) for child in root)):
+            if len(self._rels_roots) >= MAX_CACHED_RELS_PARTS:
+                del self._rels_roots[next(iter(self._rels_roots))]
+            self._rels_roots[safe_name] = root
+        return root
+
+    def _parse_xml_part(self, name: str, recover: bool):
         if self.part_size(name) > MAX_XML_PART_SIZE:
-            raise ValueError(f"package XML part too large: {_validate_part_name(name)}")
+            raise ValueError(f"package XML part too large: {name}")
         data = _sanitize_dtd(self.read_part(name))
         if data.count(b"<") > MAX_XML_ELEMENTS:
-            raise ValueError(f"package XML element limit exceeded: {_validate_part_name(name)}")
-        needs_scopes = (b'Requires' in data or _STRICT_BASE.encode() in data or b'&#' in data)
+            raise ValueError(f"package XML element limit exceeded: {name}")
+        needs_scopes = (b'Requires' in data or _STRICT_BASE_BYTES in data or b'&#' in data)
         if not needs_scopes and b'\0' in data:
             compact = data.replace(b'\0', b'')
-            needs_scopes = (b'Requires' in compact or _STRICT_BASE.encode() in compact or b'&#' in compact)
+            needs_scopes = (b'Requires' in compact or _STRICT_BASE_BYTES in compact or b'&#' in compact)
         root = etree.fromstring(data, namespaces='choices' if needs_scopes else False,
                                 max_namespaces=MAX_XML_NAMESPACE_BINDINGS,
                                 max_depth=2048, truncate=True, recover=recover)
         if root is not None and etree.QName(root).namespace in _STRICT_NAMESPACES:
-            self._strict_parts.add(_validate_part_name(name))
+            self._strict_parts.add(name)
         # Transitional parts need no rewriting. The exact URI prefix check is
         # only a fast-path gate; structural names alone are changed below.
         strict = any(uri.startswith(_STRICT_BASE) for uri in etree.namespace_uris(root))
-        if root is not None and not strict and (_STRICT_BASE.encode() in data or b'&#' in data):
+        if root is not None and not strict and (_STRICT_BASE_BYTES in data or b'&#' in data):
             # A Strict relationship Type or graphicData URI can occur in a
             # Transitional part without a Strict namespace declaration.
             strict = any(value.startswith(_STRICT_BASE)

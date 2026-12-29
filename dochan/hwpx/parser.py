@@ -11,8 +11,8 @@ KS X 6101:2011 / OWPML 표준 기반.
   BinData/ — 바이너리 데이터 (이미지 등)
 """
 import os
-from functools import lru_cache
 from io import StringIO
+from itertools import islice
 
 import posixpath
 import re
@@ -37,6 +37,7 @@ from ..hwp.forms import caption_display
 from ..hwp.records.ctrl_header import field_command_to_url
 from . import charts
 from .revisions import RevisionProjector, validate_revision_mode
+from .tags import LOCAL_TAGS, TagCache, split_tag
 from .crypto import (AESBudget, HWPXCryptoError, MAX_MANIFEST_SIZE, MAX_SPIN_COUNT, decrypt_part,
                      read_encryption_manifest)
 from ..constants import MAX_OUTLINE_HEADING_LEVEL
@@ -130,6 +131,7 @@ NS = {
     'hpf': 'urn:oasis:names:tc:opendocument:xmlns:container',
 }
 _SWITCH_TAG = '{%s}switch' % NS['hp']
+_CELL_TAG = '{%s}tc' % NS['hp']
 
 # <hp:switch>/<hp:case required-namespace="..."> 에서 우리가 해석할 수 있다고 선언하는 확장.
 # 이 목록에 없는 case 는 건너뛰고 <hp:default> 를 쓴다.
@@ -154,6 +156,9 @@ _INVISIBLE_STRIKEOUT_SHAPES = {'NONE', '3D', '3D_REVERS', 'THICK_3D', 'THICK_3D_
 # 스타일 이름에서 개요 수준을 읽어내기 위한 패턴 ("개요 1", "Outline 2", "Heading 3")
 _ALIGN_MAP = {'JUSTIFY': 0, 'LEFT': 1, 'RIGHT': 2, 'CENTER': 3, 'DISTRIBUTE': 4}
 _STYLE_TYPE_MAP = {'PARA': 0, 'CHAR': 1}
+_HEADER_ENTRIES = TagCache(lambda tag: split_tag(tag) in ('charPr', 'paraPr', 'style', 'font'))
+_BODY_BLOCK_TAGS = DRAWING_TAGS | {'p', 'memo', 'tbl', 'pic', 'equation', 'chart', 'header', 'footer'}
+_NOTE_TAGS = {'footNote', 'endNote', 'hiddenComment'}
 
 
 class HWPXParser:
@@ -192,6 +197,8 @@ class HWPXParser:
         self._chart_archive = None
         self._section_root = None
         self._section_parents = None
+        self._section_cell_nodes = None
+        self._section_has_equations = True  # _limit_body_nodes 가 섹션마다 실제 값으로 바꾼다.
         self._chart_cache = {}  # Immutable XML bytes/counts only; never shared models.
         self._chart_seen = set()
         # 중첩 글상자 문단이 텍스트 뒤에 이미 배치한 그림·각주(id → 개체). 모델에 표지를 남기지 않는다.
@@ -314,6 +321,7 @@ class HWPXParser:
                         # the next, so two large trees never live together.
                         self._section_root = None
                         self._section_parents = None
+                        self._section_cell_nodes = None
                         xml_data = self._read_zip_part(zf, sf, MAX_SECTION_XML_SIZE)
                         section = self._parse_section_xml(xml_data, part_name=sf)
                         doc.sections.append(section)
@@ -339,6 +347,7 @@ class HWPXParser:
             self._chart_archive = None
             self._section_root = None
             self._section_parents = None
+            self._section_cell_nodes = None
             self._chart_cache.clear()
             self._chart_seen.clear()
             self._placed_pictures.clear()
@@ -596,8 +605,8 @@ class HWPXParser:
             try:
                 root = _parse_xml_tolerant(data)
                 self._revisions.read_header(root)
-                for elem in root.iter():
-                    tag = _local_tag(elem.tag)
+                for elem in _HEADER_ENTRIES.matching(root):
+                    tag = LOCAL_TAGS[elem.tag]
                     if tag == 'charPr' and elem.get('id') is not None:
                         self._collect_char_pr(elem)
                     elif tag == 'paraPr' and elem.get('id') is not None:
@@ -636,7 +645,7 @@ class HWPXParser:
                 cs['size_pt'] = size
 
         for child in elem:
-            ctag = _local_tag(child.tag)
+            ctag = LOCAL_TAGS[child.tag]
             if ctag == 'bold':
                 cs['bold'] = True
             elif ctag == 'italic':
@@ -731,6 +740,7 @@ class HWPXParser:
         root = _parse_xml_tolerant(xml_data, sanitize=False)
         self._section_root = root
         self._section_parents = None
+        self._section_cell_nodes = None
         # The revision module deliberately projects text only. Present charts
         # as opaque objects during that pass so ranges crossing a chart retain
         # the established "object / unresolved content preserved" diagnostic.
@@ -751,7 +761,7 @@ class HWPXParser:
         #   표 셀 안의 <p>는 _parse_table_cell에서 재귀 처리되므로
         #   root.iter()를 쓰면 중복됨
         for child in _selected_children(root):
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
             if tag == 'p':
                 elements = self._parse_paragraph_elem(child)
                 section.elements.extend(elements)
@@ -764,7 +774,7 @@ class HWPXParser:
         # unselected alternatives and revision-deleted nodes are not omissions.
         if self._section_has_charts:
             for child in _selected_descendants(root):
-                if _local_tag(child.tag) == 'chart' and child not in self._chart_seen:
+                if LOCAL_TAGS[child.tag] == 'chart' and child not in self._chart_seen:
                     self._chart_error("unsupported_placement", part_name + ": chart in an unsupported container")
         self._chart_seen.clear()
         if self._body_budget_exceeded and self._body_tail_run is None:
@@ -779,22 +789,28 @@ class HWPXParser:
         나머지 블록은 뒤쪽 문단이 분리될 수 있어 한 자리를 더 예약한다.
         초과 이후에는 XML을 한 번만 훑어 표시 텍스트를 문서 꼬리에 모은다.
         """
-        blocks = DRAWING_TAGS | {'tbl', 'pic', 'equation', 'chart', 'header', 'footer'}
-        # Resolve each distinct expanded tag once instead of splitting it for
-        # every layout/text node. Bound the cache for hostile unique names.
-        costs = {}
-        self._section_has_charts = False
+        seen = set()
+
+        def body_cost(tag):
+            name = split_tag(tag)
+            if name in ('chart', 'equation'):
+                seen.add(name)
+            return 1 if name in _BODY_BLOCK_TAGS else 2 if name in _NOTE_TAGS else 0
+
+        costs = TagCache(body_cost)
+        # 합계가 예산 안이면 노드마다 파이썬 코드를 돌리지 않는다. switch 가 없으면 고를 분기도 없다.
+        nodes = (islice(root.iter(), 1, None) if next(root.iter(_SWITCH_TAG), None) is None
+                 else _selected_descendants(root))
+        total = sum(costs.values_of(nodes))
+        self._section_has_charts = 'chart' in seen
+        self._section_has_equations = 'equation' in seen
+        if not self._body_budget_exceeded and total <= self._body_nodes_remaining:
+            self._body_nodes_remaining -= total
+            return
+
         removed = {}
         for node in _selected_descendants(root):
-            cost = costs.get(node.tag)
-            if cost is None:
-                tag = _local_tag(node.tag)
-                if tag == 'chart':
-                    self._section_has_charts = True
-                cost = (1 if tag in ('p', 'memo') or tag in blocks else
-                        2 if tag in ('footNote', 'endNote', 'hiddenComment') else 0)
-                if len(costs) < 1024:
-                    costs[node.tag] = cost
+            cost = costs[node.tag]
             if not self._body_budget_exceeded and cost > self._body_nodes_remaining:
                 self._body_budget_exceeded = True
                 self.errors.append(
@@ -823,7 +839,7 @@ class HWPXParser:
             if node is None:
                 stack.pop()
                 continue
-            tag = _local_tag(node.tag)
+            tag = LOCAL_TAGS[node.tag]
             if tag == 't':
                 self._body_tail.write(_text_of_t(node))
             elif tag in FORM_TAGS:
@@ -847,14 +863,14 @@ class HWPXParser:
         """<hp:memogroup> → Footnote(type='comment') 목록"""
         comments = []
         for memo in memogroup_elem:
-            if _local_tag(memo.tag) != 'memo':
+            if LOCAL_TAGS[memo.tag] != 'memo':
                 continue
             paragraphs = []
             for para_list in memo:
-                if _local_tag(para_list.tag) != 'paraList':
+                if LOCAL_TAGS[para_list.tag] != 'paraList':
                     continue
                 for p_elem in para_list:
-                    if _local_tag(p_elem.tag) == 'p':
+                    if LOCAL_TAGS[p_elem.tag] == 'p':
                         paragraphs.extend(self._parse_paragraph_elem(p_elem))
             if paragraphs:
                 comments.append(Footnote(type='comment', paragraphs=paragraphs))
@@ -880,6 +896,16 @@ class HWPXParser:
                                      if self._section_root is not None else {})
         return self._section_parents
 
+    def _cell_nodes(self):
+        """표 셀(hp:tc) 안에 있는 모든 노드. 문단마다 조상을 거슬러 오르지 않게 섹션당 한 번 모은다."""
+        if self._section_cell_nodes is None:
+            self._section_cell_nodes = nodes = set()
+            if self._section_root is not None:
+                for cell in self._section_root.iter(_CELL_TAG):
+                    if cell not in nodes:  # 중첩 셀은 바깥 셀이 이미 담았다.
+                        nodes.update(islice(cell.iter(), 1, None))
+        return self._section_cell_nodes
+
     def _heading_level_for(self, p_elem, runs, para=None) -> int:
         """직접 개요 → 스타일 이름/기본 개요 → 폰트 크기로 제목 수준을 정한다."""
         direct_id = _int_attr(p_elem, 'paraPrIDRef', -1)
@@ -894,11 +920,12 @@ class HWPXParser:
 
         if style:
             # (a) 스타일 이름이 "개요 N" / "Outline N" / "Heading N"
-            level = 0
-            if not is_nonheading_style_name(style['name']):
+            level = style.get('level')
+            if level is None:
                 # 영문 이름은 쓰지 않는다: 이름만 바꾼 기본 스타일(예: 한글 '통계표 데이터' + 영문 'Outline 2')을
                 # 제목으로 올리고, HWP 리더도 영문 이름을 읽지 않는다.
-                level = _heading_level_from_style_name(style['name'])
+                level = style['level'] = (0 if is_nonheading_style_name(style['name'])
+                                          else _heading_level_from_style_name(style['name']))
             if level:
                 return level if level <= MAX_OUTLINE_HEADING_LEVEL else 0
 
@@ -908,9 +935,7 @@ class HWPXParser:
                 return self._outline_level(style['para_pr_id'])
 
         # (c) 셀 안의 문단/중첩 개체는 글꼴 크기만으로 제목이 되지 않는다.
-        in_cell = any(parent.tag == '{%s}tc' % NS['hp']
-                      for parent in etree.ancestors(p_elem, self._xml_parents()))
-        if in_cell:
+        if p_elem in self._cell_nodes():
             return 0
         if para is not None:
             if len(self._font_heading_paragraphs) < MAX_FONT_HEADING_PARAGRAPHS:
@@ -934,30 +959,30 @@ class HWPXParser:
         para.heading_level = self._heading_level_for(p_elem, runs, para)
         return para
 
+    def _visible_run_text(self, part):
+        tag = LOCAL_TAGS[part.tag]
+        if tag == 't':
+            return _text_of_t(part)
+        if tag == 'compose':
+            return part.get('composeText', '') or ''
+        if tag == 'dutmal':
+            return _dutmal_text(part)
+        if tag in FORM_TAGS:
+            form = self._parse_form_run(part)
+            return form.text if form is not None else ''
+        if tag == 'ctrl':
+            return ''.join(self._visible_run_text(child) for child in _selected_children(part)
+                           if LOCAL_TAGS[child.tag] in FORM_TAGS)
+        return ''
+
     def _parse_paragraph_elem(self, p_elem) -> list:
         """<p> 요소 → Paragraph/Table/등"""
         elements = []
         # Only text in this paragraph's own runs counts; nested cell/note text
         # must not turn an equation-only host paragraph into inline math.
-        def visible_run_text(part):
-            tag = _local_tag(part.tag)
-            if tag == 't':
-                return _text_of_t(part)
-            if tag == 'compose':
-                return part.get('composeText', '') or ''
-            if tag == 'dutmal':
-                return _dutmal_text(part)
-            if tag in FORM_TAGS:
-                form = self._parse_form_run(part)
-                return form.text if form is not None else ''
-            if tag == 'ctrl':
-                return ''.join(visible_run_text(child) for child in _selected_children(part)
-                               if _local_tag(child.tag) in FORM_TAGS)
-            return ''
-
-        has_other_text = any(
-            visible_run_text(part).strip()
-            for child in _selected_children(p_elem) if _local_tag(child.tag) == 'run'
+        has_other_text = self._section_has_equations and any(
+            self._visible_run_text(part).strip()
+            for child in _selected_children(p_elem) if LOCAL_TAGS[child.tag] == 'run'
             for part in _selected_children(child)
         )
 
@@ -1013,7 +1038,7 @@ class HWPXParser:
                 deferred.clear()
 
             for child in _selected_children(p_elem):
-                tag = _local_tag(child.tag)
+                tag = LOCAL_TAGS[child.tag]
 
                 if tag == 'run':
                     # run 안에 tbl/pic이 있을 수 있음 (실제 HWPX 구조)
@@ -1127,10 +1152,11 @@ class HWPXParser:
     def _budgeted_text(self, text, **properties):
         # 문자열은 문단 수집기가 합친 뒤 한 번만 TextRun으로 만든다.
         # 초과 런마다 TextRun을 만들거나 문자열을 += 하면 메모리/시간이 증폭된다.
-        formatted = any(value != (10.0 if key == 'font_size_pt' else False)
-                        for key, value in properties.items() if key != 'link')
-        if self._reserve_text_run(formatted or bool(properties.get('link'))):
+        if self._reserve_text_run(loses_formatting=False):
             return TextRun(text=text, **properties)
+        if any(value != (10.0 if key == 'font_size_pt' else '' if key == 'link' else False)
+               for key, value in properties.items()):
+            self._text_run_limit()
         return text
 
     def _budgeted_existing_run(self, run):
@@ -1223,7 +1249,7 @@ class HWPXParser:
             return nested
 
         for child in _selected_children(run_elem):
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
 
             if tag in ('charPrIDRef', 'charPr'):
                 # charPr 속성은 별도 처리하지 않고 charPrIDRef 기반
@@ -1328,7 +1354,7 @@ class HWPXParser:
         """Read the current displayed value, never command/name or the other list options."""
         if elem.tag not in {'{' + NS['hp'] + '}' + tag for tag in FORM_TAGS}:
             return None
-        tag = _local_tag(elem.tag)
+        tag = LOCAL_TAGS[elem.tag]
         if tag in ('btn', 'checkBtn', 'radioBtn'):
             text = caption_display(elem.get('caption', ''))
             if tag in ('checkBtn', 'radioBtn'):
@@ -1362,7 +1388,7 @@ class HWPXParser:
     def _parse_ctrl(self, ctrl_elem, context=None):
         """<ctrl> 요소 → Table/Equation/Image 등"""
         for child in _selected_descendants(ctrl_elem):
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
 
             if tag in FORM_TAGS:
                 return self._parse_form_run(child, context)
@@ -1404,13 +1430,13 @@ class HWPXParser:
             return results
 
         for child in _selected_children(elem):
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
             if tag == 'drawText':
                 for sub in child:
-                    if _local_tag(sub.tag) != 'subList':
+                    if LOCAL_TAGS[sub.tag] != 'subList':
                         continue
                     for p_elem in sub:
-                        if _local_tag(p_elem.tag) == 'p':
+                        if LOCAL_TAGS[p_elem.tag] == 'p':
                             results.extend(self._parse_paragraph_elem(p_elem))
             elif tag == 'tbl':
                 results.append(self._parse_table_elem(child))
@@ -1433,10 +1459,10 @@ class HWPXParser:
         """
         blocks = []
         for child in elem:
-            if _local_tag(child.tag) != 'subList':
+            if LOCAL_TAGS[child.tag] != 'subList':
                 continue
             for sub in child:
-                if _local_tag(sub.tag) != 'p':
+                if LOCAL_TAGS[sub.tag] != 'p':
                     continue
                 blocks.extend(self._parse_paragraph_elem(sub))
         return blocks
@@ -1469,7 +1495,7 @@ class HWPXParser:
         has_coords = True
 
         for child in tbl_elem:
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
             if tag == 'caption':
                 table.caption = self._sublist_paragraphs(child)
                 table.caption_side = (child.get('side') or 'TOP').upper()
@@ -1479,7 +1505,7 @@ class HWPXParser:
 
             row_cells = []
             for tc in child:
-                if _local_tag(tc.tag) != 'tc':
+                if LOCAL_TAGS[tc.tag] != 'tc':
                     continue
                 # 중첩 표/각주를 읽기 전에 예약해야 버려질 셀의 부작용이 없다.
                 if not self._reserve_table_cell():
@@ -1574,10 +1600,10 @@ class HWPXParser:
 
         # 셀 내 문단+이미지 — 직접 자식 <subList> 또는 <p>에서
         for child in tc_elem:
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
             if tag == 'subList':
                 for sub_child in child:
-                    if _local_tag(sub_child.tag) == 'p':
+                    if LOCAL_TAGS[sub_child.tag] == 'p':
                         cell.paragraphs.extend(self._parse_paragraph_elem(sub_child))
             elif tag == 'p':
                 cell.paragraphs.extend(self._parse_paragraph_elem(child))
@@ -1587,6 +1613,8 @@ class HWPXParser:
     def _validated_table_span(self, raw_value):
         if raw_value is None:
             return None
+        if raw_value == '1':  # 병합되지 않은 대부분의 셀
+            return 1
         value = raw_value.strip()
         digits = value.lstrip('0') or '0'
         max_digits = str(MAX_TABLE_SPAN)
@@ -1616,7 +1644,7 @@ class HWPXParser:
         img = Image()
 
         for child in pic_elem:
-            tag = _local_tag(child.tag)
+            tag = LOCAL_TAGS[child.tag]
             if tag == 'img':
                 # 속성명: binaryItemIDRef 또는 binaryItemId
                 # 주의: <hc:img> 는 core 네임스페이스다. _local_tag 덕에 무관하게 잡힌다.
@@ -1688,20 +1716,7 @@ class HWPXParser:
 
 def _local_tag(tag: str) -> str:
     """'{namespace}localname' → 'localname'"""
-    if not isinstance(tag, str):
-        return ""
-    # XML reuses expanded tag names. Keep a small bounded cache and never
-    # retain hostile, very long names after a document has been released.
-    if len(tag) <= 256:
-        return _split_local_tag(tag)
-    return tag.split('}', 1)[-1]
-
-
-@lru_cache(maxsize=1024)
-def _split_local_tag(tag):
-    if '}' in tag:
-        return tag.split('}', 1)[1]
-    return tag
+    return LOCAL_TAGS[tag] if isinstance(tag, str) else ""
 
 
 def _int_attr(elem, name: str, default: int) -> int:
@@ -1733,6 +1748,10 @@ def _chart_input_counts(data: bytes) -> tuple[int, int]:
 
 def _selected_children(parent):
     """Flatten only selected switch branches, retaining XML document order."""
+    return parent if parent.find(_SWITCH_TAG) is None else _flatten_switches(parent)
+
+
+def _flatten_switches(parent):
     for child in parent:
         if child.tag == _SWITCH_TAG:
             branch = _choose_switch_branch(child)
@@ -1770,7 +1789,7 @@ def _choose_switch_branch(switch_elem):
     """
     default_branch = None
     for branch in switch_elem:
-        tag = _local_tag(branch.tag)
+        tag = LOCAL_TAGS[branch.tag]
         if tag == 'case':
             required = None
             for key, value in branch.attrib.items():
@@ -1787,7 +1806,7 @@ def _choose_switch_branch(switch_elem):
 def _find_child(parent, name: str):
     """직계 자식에서 name 태그를 찾는다. <hp:switch> 안에 있으면 분기 하나만 본다."""
     for child in parent:
-        tag = _local_tag(child.tag)
+        tag = LOCAL_TAGS[child.tag]
         if tag == name:
             return child
         if tag == 'switch':
@@ -1795,7 +1814,7 @@ def _find_child(parent, name: str):
             if branch is None:
                 continue
             for sub in branch:
-                if _local_tag(sub.tag) == name:
+                if LOCAL_TAGS[sub.tag] == name:
                     return sub
     return None
 
@@ -1805,7 +1824,7 @@ def _dutmal_text(node) -> str:
     main = ''
     sub = ''
     for child in _selected_children(node):
-        tag = _local_tag(child.tag)
+        tag = LOCAL_TAGS[child.tag]
         if tag == 'mainText':
             main = ''.join(child.itertext())
         elif tag == 'subText':
@@ -1819,6 +1838,8 @@ def _text_of_t(t_elem) -> str:
     <hp:t> 는 tab/fwSpace/markpenBegin 같은 자식을 가질 수 있는데, 자식 뒤에 이어지는
     tail 텍스트를 놓치면 문장 나머지가 통째로 사라진다(실측 270건 3234자).
     """
+    if not len(t_elem):
+        return t_elem.text or ''
     parts = []
     if t_elem.text:
         parts.append(t_elem.text)
@@ -1830,7 +1851,7 @@ def _text_of_t(t_elem) -> str:
                 parts.append(sub.tail)
             continue
 
-        tag = _local_tag(sub.tag)
+        tag = LOCAL_TAGS[sub.tag]
         if tag == 'tab':
             parts.append('\t')
         elif tag == 'lineBreak':
@@ -1879,7 +1900,7 @@ def _parse_equation_elem(eq_elem) -> Equation:
 def _string_param(field_elem, name: str) -> str:
     """<hp:parameters> 안의 <hp:stringParam name="..."> 값"""
     for node in field_elem.iter():
-        if _local_tag(node.tag) != 'stringParam':
+        if LOCAL_TAGS[node.tag] != 'stringParam':
             continue
         if node.get('name') == name:
             return (node.text or '').strip()
@@ -1894,7 +1915,7 @@ def _bookmark_marker(ctrl_elem) -> str:
     생성 책갈피(_GoBack, _Toc... 등)는 본문 노이즈라 내보내지 않는다.
     """
     for child in ctrl_elem:
-        if _local_tag(child.tag) != 'bookmark':
+        if LOCAL_TAGS[child.tag] != 'bookmark':
             continue
         name = (child.get('name') or '').strip()
         if not name or name.startswith('_'):
@@ -1910,7 +1931,7 @@ def _field_action(ctrl_elem):
     스택 균형을 위해 빈 URL 로 push 한다.
     """
     for child in ctrl_elem:
-        tag = _local_tag(child.tag)
+        tag = LOCAL_TAGS[child.tag]
         if tag == 'fieldBegin':
             if (child.get('type') or '').upper() != 'HYPERLINK':
                 return ('begin', '')
@@ -1960,7 +1981,7 @@ def _build_grid(
 
     # 2패스: 병합에 먹힌 자리 채우기 (is_merged_away 가 True 가 되도록 span=0)
     for row, col, rs, cs, _cell in anchors:
-        if not (0 <= row < row_cnt and 0 <= col < col_cnt):
+        if (rs <= 1 and cs <= 1) or not (0 <= row < row_cnt and 0 <= col < col_cnt):
             continue
         for rr in range(row, min(row + max(rs, 1), row_cnt)):
             for cc in range(col, min(col + max(cs, 1), col_cnt)):

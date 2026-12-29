@@ -16,18 +16,18 @@ def _root(body):
 
 def test_budget_resolves_each_expanded_tag_once(monkeypatch):
     root = _root('<hp:p><hp:run><hp:t>text</hp:t></hp:run></hp:p>' * 2000)
-    original = hwpx._local_tag
+    original = hwpx.split_tag
     calls = []
 
     def counted(tag):
         calls.append(tag)
         return original(tag)
 
-    monkeypatch.setattr(hwpx, '_local_tag', counted)
+    monkeypatch.setattr(hwpx, 'split_tag', counted)
     parser = hwpx.HWPXParser()
     parser._limit_body_nodes(root)
     assert parser._body_nodes_remaining == hwpx.MAX_DOCUMENT_BODY_NODES - 2000
-    assert len(calls) <= len({node.tag for node in root.iter()})
+    assert 0 < len(calls) <= len({node.tag for node in root.iter()})
 
 
 def test_repeated_local_tags_do_not_allocate_split_lists():

@@ -194,8 +194,9 @@ class HWPXParser:
         self._section_parents = None
         self._chart_cache = {}  # Immutable XML bytes/counts only; never shared models.
         self._chart_seen = set()
-        # 중첩 글상자 문단이 텍스트 뒤에 이미 배치한 그림·각주(id). 모델에 표지를 남기지 않는다.
-        self._placed_pictures = set()
+        # 중첩 글상자 문단이 텍스트 뒤에 이미 배치한 그림·각주(id → 개체). 모델에 표지를 남기지 않는다.
+        # 개체를 함께 들고 있어야 버려진 셀의 그림 주소를 새 그림이 물려받아 오인되지 않는다.
+        self._placed_pictures = {}
         self._chart_count = 0
         self._font_heading_paragraphs = []
         self._chart_bytes = 0
@@ -1005,7 +1006,7 @@ class HWPXParser:
                         elements.append(para)
                         # 중첩 글상자 문단에서 이미 텍스트 뒤에 배치한 그림은
                         # 바깥 문단의 대기 목록에 다시 넣지 않는다.
-                        self._placed_pictures.update(id(item) for item in deferred)
+                        self._placed_pictures.update((id(item), item) for item in deferred)
                     runs = []
                     direct_equation_ids.clear()
                 elements.extend(deferred)

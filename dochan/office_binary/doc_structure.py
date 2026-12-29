@@ -12,6 +12,8 @@ _SPECIAL = re.compile(r'[\x00-\x1f\u00ad\u2011]')
 
 def _unicode(text):
     # Join UTF-16 surrogate code units only after all CP-indexed operations.
+    if text.isascii():
+        return text
     return text.encode('utf-16-le', errors='surrogatepass').decode('utf-16-le', errors='replace')
 
 

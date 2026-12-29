@@ -105,14 +105,18 @@ def _line_quality(lines: List[str]) -> int:
     if not lines:
         return 0
     text = "\n".join(line for line in lines if line != SECTION_BREAK)
-    ascii_visible = sum(1 for char in text if char.isascii() and (char.isalnum() or char in " \t.,:;!?-_/()[]"))
-    unicode_visible = sum(1 for char in text if not char.isascii() and (char.isalpha() or char.isdigit()))
-    replacement_penalty = text.count("\ufffd") * 10
-    return ascii_visible * 2 + unicode_visible * 3 + len(lines) * 12 - replacement_penalty
+    score = len(lines) * 12 - text.count("\ufffd") * 10
+    for char in text:
+        if char.isascii():
+            if char.isalnum() or char in " \t.,:;!?-_/()[]":
+                score += 2
+        elif char.isalpha() or char.isdigit():
+            score += 3
+    return score
 
 
 def _likely_utf16(data: bytes) -> bool:
-    sample = _fib_text_range(data)[: min(len(_fib_text_range(data)), 512)]
+    sample = _fib_text_range(data)[:512]
     if len(sample) < 4:
         return False
     even_nulls = sample[1::2].count(0)

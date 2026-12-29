@@ -81,12 +81,10 @@ def _looks_like_record_stream(data: bytes) -> bool:
 
 
 def _find_next_record_offset(data: bytes, start: int) -> Optional[int]:
-    if start >= len(data) - 7:
-        return None
-
-    for candidate in range(start, len(data) - 7):
-        _, _, size = struct.unpack_from("<HHI", data, candidate)
-        if candidate + 8 + size <= len(data):
+    last = len(data) - 8
+    for candidate in range(start, last + 1):
+        size, = struct.unpack_from("<I", data, candidate + 4)
+        if size <= last - candidate:
             return candidate
     return None
 

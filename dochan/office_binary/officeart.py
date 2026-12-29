@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 
+_HEADER = struct.Struct("<HHI")
+
+
 @dataclass(frozen=True)
 class Limits:
     max_depth: int = 32
@@ -122,7 +125,7 @@ def _warn(errors, message):
 def parse_header(data, offset: int = 0) -> Optional[RecordHeader]:
     if offset < 0 or offset + 8 > len(data):
         return None
-    options, kind, size = struct.unpack_from("<HHI", data, offset)
+    options, kind, size = _HEADER.unpack_from(data, offset)
     return RecordHeader(options & 15, options >> 4, kind, size)
 
 
@@ -142,26 +145,31 @@ def parse_records(data, offset: int = 0, length: Optional[int] = None,
         _warn(errors, "stream byte limit exceeded")
         return []
     view = memoryview(data)
-    remaining = [limits.max_records]
+    remaining = limits.max_records
 
     def parse(start, end, depth):
+        nonlocal remaining
         records = []
         while start < end:
-            if remaining[0] <= 0:
+            if remaining <= 0:
                 _warn(errors, "record count limit exceeded")
                 break
-            header = parse_header(view, start) if end - start >= 8 else None
-            if header is None or header.rec_len > end - start - 8:
+            if start + 8 > end or start + 8 > len(view):
                 _warn(errors, "truncated record at %d" % start)
                 break
-            if header.rec_len > limits.max_record_bytes:
+            options, kind, size = _HEADER.unpack_from(view, start)
+            if size > end - start - 8:
+                _warn(errors, "truncated record at %d" % start)
+                break
+            if size > limits.max_record_bytes:
                 _warn(errors, "record byte limit exceeded at %d" % start)
                 break
-            stop = start + 8 + header.rec_len
+            header = RecordHeader(options & 15, options >> 4, kind, size)
+            stop = start + 8 + size
             r = Record(header, start, view[start + 8:stop])
             records.append(r)
-            remaining[0] -= 1
-            if header.rec_ver == 15 and header.rec_len:
+            remaining -= 1
+            if header.rec_ver == 15 and size:
                 if depth >= min(limits.max_depth, 64):
                     _warn(errors, "depth limit exceeded at %d" % start)
                 else:
@@ -178,7 +186,8 @@ def walk_records(records):
     while stack:
         record = stack.pop()
         yield record
-        stack.extend(reversed(record.children))
+        if record.children:
+            stack.extend(reversed(record.children))
 
 
 # [MS-ODRAW] OfficeArtBlip* recInstance signatures; the next value has two UIDs.

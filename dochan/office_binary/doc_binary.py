@@ -35,6 +35,7 @@ _BOOL_SPRMS = {
     0x2416: 'in_table', 0x2417: 'row_end',
     0x244b: 'inner_cell', 0x244c: 'inner_row',
 }
+_BOOL_PROP_NAMES = frozenset(_BOOL_SPRMS.values())
 _VALUE_SPRMS = {
     0x4600: 'istd', 0x6649: 'itap', 0x4863: 'author',
     0x4804: 'author', 0x6a03: 'pic_location', 0x4a30: 'char_style',
@@ -82,17 +83,19 @@ def decode_grpprl(data: bytes) -> dict:
         pos += size
         if not operand:
             continue
-        value = int.from_bytes(operand, 'little')
-        if op in _BOOL_SPRMS:
-            props[_BOOL_SPRMS[op]] = value if value in (128, 129) else bool(value)
-        elif op in _VALUE_SPRMS:
-            props[_VALUE_SPRMS[op]] = value
+        bool_name = _BOOL_SPRMS.get(op)
+        if bool_name is not None:
+            value = int.from_bytes(operand, 'little')
+            props[bool_name] = value if value in (128, 129) else bool(value)
+        elif (value_name := _VALUE_SPRMS.get(op)) is not None:
+            props[value_name] = int.from_bytes(operand, 'little')
         elif op == 0x6a09 and len(operand) == 4:
             props['symbol'] = struct.unpack('<HH', operand)
         elif op == 0x2a3e:
-            props['underline'] = value != 0
+            props['underline'] = int.from_bytes(operand, 'little') != 0
         elif op == 0x2a48:
             # sprmCIss: 0=normal, 1=superscript, 2=subscript.
+            value = int.from_bytes(operand, 'little')
             props['superscript'] = value == 1
             props['subscript'] = value == 2
         elif op in (0xd608, 0xd606):
@@ -105,7 +108,7 @@ def decode_grpprl(data: bytes) -> dict:
 def _merge(base, override):
     result = dict(base)
     for key, value in override.items():
-        if key in _BOOL_SPRMS.values() and type(value) is int and value in (128, 129):
+        if key in _BOOL_PROP_NAMES and type(value) is int and value in (128, 129):
             if value == 129:
                 result[key] = not bool(result.get(key, False))
         else:
@@ -251,6 +254,9 @@ class DocBinary:
         lo = bisect.bisect_right(self.section_boundaries, start)
         hi = bisect.bisect_right(self.section_boundaries, end)
         marks = (match.end() for match in _PARAGRAPH_BREAK.finditer(self.text, start, end))
+        if lo == hi:
+            yield from marks
+            return
         previous = -1
         for stop in heapq.merge(marks, self.section_boundaries[lo:hi]):
             if stop != previous:
@@ -334,6 +340,8 @@ class DocBinary:
         return None
 
     def _expand_papx(self, props, path=(), budget=None):
+        if 'huge_papx' not in props and 'table_props' not in props:
+            return dict(props)
         if budget is None:
             budget = [MAX_PAPX_BYTES]
         result = {key: value for key, value in props.items()
@@ -579,10 +587,11 @@ class DocBinary:
             paragraph = self.paragraph_props(end - 1)
             self._char_paragraph = (cp, end, paragraph)
         style = self.styles.get(paragraph.get('istd', 0), {})
-        props = dict(style.get('props', {}))
+        props = style.get('props', {})
         direct = self._at(self._chp, self._chp_starts, cp)
         char_style = self.styles.get(direct.get('char_style'), {})
-        props = _merge(props, char_style.get('props', {}))
+        if char_style:
+            props = _merge(props, char_style.get('props', {}))
         return _merge(props, direct)
 
     def paragraphs(self, start: int, end: int) -> Iterator[ParagraphRecord]:

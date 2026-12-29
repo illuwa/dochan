@@ -357,7 +357,8 @@ def render_text(block, provenance, hyperlinks=None, default_hyperlink='',
     font_names = font_names or {}
     if fragment_budget is None:
         fragment_budget = [MAX_TEXT_FRAGMENTS]
-    units = len(block.text.encode('utf-16le')) // 2
+    text_length = len(block.text)
+    units = text_length if block.text.isascii() else len(block.text.encode('utf-16le')) // 2
     styles = block.character_runs
     links = _ranges(block, hyperlinks or {}, slide_index, slide_count)
     # Keep only explicit style/link boundaries. Newline boundaries are streamed;
@@ -368,7 +369,7 @@ def render_text(block, provenance, hyperlinks=None, default_hyperlink='',
     if default_styles:
         for start, end, _level in block.paragraph_levels:
             boundaries.update((max(0, min(start, units)), max(0, min(end, units))))
-    if units == len(block.text):
+    if units == text_length:
         offsets = sorted(boundaries)
     else:
         offsets = []
@@ -465,7 +466,7 @@ def render_text(block, provenance, hyperlinks=None, default_hyperlink='',
             break
         start = end
         end += last - first
-        if units != len(block.text):
+        if units != text_length:
             end += sum(1 for _match in re.finditer(r'[\U00010000-\U0010ffff]', block.text[first:last]))
         raw_limit = min(last, first + remaining)
         truncated = raw_limit < last

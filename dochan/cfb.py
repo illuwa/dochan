@@ -325,8 +325,8 @@ class OleFileIO:
         if limit is None:
             limit = bound
         owners = self._mini_owners if mini else self._owners
+        table_bound = min(bound, len(table))
         visited = set()
-        claimed = []
         try:
             while sid != ENDOFCHAIN:
                 if count is not None and len(result) >= count:
@@ -341,16 +341,17 @@ class OleFileIO:
                     raise CFBResourceError('CFB cumulative chain work limit exceeded')
                 if sid in visited:
                     raise CFBError('CFB duplicate sector allocation or cyclic chain')
-                if not 0 <= sid < min(bound, len(table)):
+                if not 0 <= sid < table_bound:
                     if not recover or (not result and owner < 0 and owner != -5):
                         raise CFBError('CFB chain sector outside allocation table')
                     self._metadata_defect('CFB truncated chain points outside allocation table')
                     break
                 if len(result) >= limit:
                     raise CFBResourceError('CFB chain length limit exceeded')
-                self._claim(sid, owner, mini)
-                claimed.append(sid)
+                if owners[sid] != -1:
+                    raise CFBError('CFB duplicate sector allocation or cyclic chain')
                 visited.add(sid)
+                owners[sid] = owner
                 result.append(sid)
                 sid = table[sid]
             if count is not None and len(result) != count:
@@ -360,7 +361,7 @@ class OleFileIO:
         except Exception:
             # A failed optional stream must not poison ownership for subsequent
             # reads. Only claims from this attempt are rolled back.
-            for sid in claimed:
+            for sid in visited:
                 owners[sid] = -1
             raise
         return result

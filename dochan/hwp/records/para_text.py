@@ -40,8 +40,9 @@ def parse_para_text(data: bytes) -> dict:
     text_offset = 0
     i = 0
     terminal_cr = False
+    data_size = len(data)
 
-    while i < len(data) - 1:
+    while i + 1 < data_size:
         plain = _PLAIN_BMP.match(data, i)
         if plain is not None:
             end = plain.end()
@@ -60,7 +61,7 @@ def parse_para_text(data: bytes) -> dict:
             # 일반 문자 (UTF-16LE)
             if 0xD800 <= char_code <= 0xDBFF:
                 # High surrogate: 다음 16비트 유닛과 결합해 BMP 밖 코드포인트 복원
-                low = struct.unpack_from("<H", data, i + 2)[0] if i + 3 < len(data) else None
+                low = struct.unpack_from("<H", data, i + 2)[0] if i + 3 < data_size else None
                 if low is not None and 0xDC00 <= low <= 0xDFFF:
                     cp = 0x10000 + (char_code - 0xD800) * 0x400 + (low - 0xDC00)
                     text_parts.append(chr(cp))
@@ -82,7 +83,7 @@ def parse_para_text(data: bytes) -> dict:
 
         elif char_code == 13:
             # 문단 끝
-            terminal_cr = i + 2 == len(data)
+            terminal_cr = i + 2 == data_size
             break
 
         elif char_code == 0:
@@ -110,7 +111,7 @@ def parse_para_text(data: bytes) -> dict:
 
             # 필드 경계 기록 — 하이퍼링크(%hlk) 적용 범위 계산용.
             # text_offset counts codepoints, including batched text fragments.
-            if char_code == 3 and i + 6 <= len(data):
+            if char_code == 3 and i + 6 <= data_size:
                 field_marks.append((text_offset, 'start', bytes(data[i + 2:i + 6])))
                 field_raw_marks.append(((i + advance) // 2, 'start', bytes(data[i + 2:i + 6])))
             elif char_code == 4:
@@ -120,7 +121,7 @@ def parse_para_text(data: bytes) -> dict:
             # 확장 컨트롤은 위치 기록 (나중에 CTRL_HEADER와 매칭)
             if is_extended_ctrl(char_code):
                 ctrl_positions.append((char_index, char_code))
-                if i + advance <= len(data):
+                if i + advance <= data_size:
                     inline_controls.append((i // 2, (i + advance) // 2, bytes(data[i + 2:i + 6])))
 
             char_index += 1

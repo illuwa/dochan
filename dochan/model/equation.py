@@ -3,6 +3,28 @@ import re
 from dataclasses import dataclass, field
 
 
+_GREEK_WORD = re.compile(
+    r'\b(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|'
+    r'pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|'
+    r'Alpha|Beta|Gamma|Delta|Epsilon|Zeta|Eta|Theta|Iota|Kappa|Lambda|Mu|Nu|Xi|'
+    r'Pi|Rho|Sigma|Tau|Upsilon|Phi|Chi|Psi|Omega)\b'
+)
+_FUNCTION_WORD = re.compile(r'\b(?:sum|int|prod|lim|sin|cos|tan|log|ln|exp)\b')
+_SQRT_BRACED = re.compile(r'sqrt\s*\{([^}]*)\}')
+_SQRT_WORD = re.compile(r'sqrt\s+(\w+)')
+_FRACTION = re.compile(r'(\{[^}]+\}|\w+)\s+over\s+(\{[^}]+\}|\w+)')
+_OPERATORS = (
+    (' times ', r' \times '),
+    (' pm ', r' \pm '),
+    (' inf ', r' \infty '),
+    ('<=', r'\leq '),
+    ('>=', r'\geq '),
+    ('!=', r'\neq '),
+    (' cdot ', r' \cdot '),
+    (' approx ', r' \approx '),
+)
+
+
 @dataclass
 class Equation:
     """수식 — HWP(EQEDIT 스크립트) 또는 타 포맷(사전 변환 LaTeX)"""
@@ -26,41 +48,11 @@ class Equation:
 
 def _hwp_to_latex(script: str) -> str:
     """Basic HWP equation → LaTeX conversion"""
-    text = script.strip()
-
-    # Greek letters
-    greeks = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta',
-              'iota', 'kappa', 'lambda', 'mu', 'nu', 'xi', 'pi', 'rho', 'sigma',
-              'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
-              'Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta', 'Eta', 'Theta',
-              'Iota', 'Kappa', 'Lambda', 'Mu', 'Nu', 'Xi', 'Pi', 'Rho', 'Sigma',
-              'Tau', 'Upsilon', 'Phi', 'Chi', 'Psi', 'Omega']
-    for g in greeks:
-        text = re.sub(r'\b' + g + r'\b', lambda m, g=g: '\\' + g, text)
-
-    # Operators
-    replacements = {
-        ' times ': r' \times ',
-        ' pm ': r' \pm ',
-        ' inf ': r' \infty ',
-        '<=': r'\leq ',
-        '>=': r'\geq ',
-        '!=': r'\neq ',
-        ' cdot ': r' \cdot ',
-        ' approx ': r' \approx ',
-    }
-    for old, new in replacements.items():
+    text = _GREEK_WORD.sub(r'\\\g<0>', script.strip())
+    for old, new in _OPERATORS:
         text = text.replace(old, new)
 
-    # Functions
-    for fn in ['sum', 'int', 'prod', 'lim', 'sin', 'cos', 'tan', 'log', 'ln', 'exp']:
-        text = re.sub(r'\b' + fn + r'\b', lambda m, fn=fn: '\\' + fn, text)
-
-    # sqrt
-    text = re.sub(r'sqrt\s*\{([^}]*)\}', r'\\sqrt{\1}', text)
-    text = re.sub(r'sqrt\s+(\w+)', r'\\sqrt{\1}', text)
-
-    # over -> frac (simple cases: a over b -> \frac{a}{b})
-    text = re.sub(r'(\{[^}]+\}|\w+)\s+over\s+(\{[^}]+\}|\w+)', r'\\frac{\1}{\2}', text)
-
-    return text
+    text = _FUNCTION_WORD.sub(r'\\\g<0>', text)
+    text = _SQRT_BRACED.sub(r'\\sqrt{\1}', text)
+    text = _SQRT_WORD.sub(r'\\sqrt{\1}', text)
+    return _FRACTION.sub(r'\\frac{\1}{\2}', text)

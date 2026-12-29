@@ -497,35 +497,39 @@ class SectionParser:
                 f"{depth} > {self.MAX_STRUCTURE_DEPTH}",
             )
             return
-        retained = []
+        retained = None
+        count = len(nodes)
         i = 0
-        while i < len(nodes):
+        while i < count:
             node = nodes[i]
-            rec = node['record']
+            children = node['children']
 
             # 먼저 자식 재귀
-            if node['children']:
-                self._fix_empty_list_headers(node['children'], depth=depth + 1)
+            if children:
+                self._fix_empty_list_headers(children, depth=depth + 1)
 
             # LH에 자식이 없고, 다음 형제가 PH이면 자식으로 이동
-            if (rec.tag_id == HWPTAG_LIST_HEADER and
-                not node['children'] and
-                i + 1 < len(nodes) and
+            if (not children and node['record'].tag_id == HWPTAG_LIST_HEADER and
+                i + 1 < count and
                 nodes[i + 1]['record'].tag_id == HWPTAG_PARA_HEADER):
                 # PH (+ 그 이후 non-LH 형제들)를 LH 자식으로 이동
                 end = i + 1
-                while (end < len(nodes) and
+                while (end < count and
                        nodes[end]['record'].tag_id != HWPTAG_LIST_HEADER):
                     end += 1
-                node['children'].extend(nodes[i + 1:end])
-                self._fix_empty_list_headers(node['children'], depth=depth + 1)
+                children.extend(nodes[i + 1:end])
+                self._fix_empty_list_headers(children, depth=depth + 1)
+                if retained is None:
+                    retained = nodes[:i]
                 i = end
             else:
                 i += 1
-            retained.append(node)
+            if retained is not None:
+                retained.append(node)
         # Repeated pop(i + 1) shifts the remaining sibling list O(n²).
         # Compact once, retaining the same node identities and visit order.
-        nodes[:] = retained
+        if retained is not None:
+            nodes[:] = retained
 
     def _append_fatal_once(self, key: str, message: str) -> None:
         if key in self._fatal_error_keys:
@@ -1175,9 +1179,13 @@ class SectionParser:
 
     def _detect_heading_level(self, para) -> int:
         """Style/CharShape 기반 제목 레벨 감지"""
-        if not any(run.text.strip() for run in para.runs
-                   if run.equation is None and not run.note_ref and
-                   not (run.text.startswith('[bookmark: ') and run.text.endswith('] '))):
+        for run in para.runs:
+            text = run.text
+            if (run.equation is None and not run.note_ref and
+                    not (text.startswith('[bookmark: ') and text.endswith('] ')) and
+                    text.strip()):
+                break
+        else:
             return 0
         # 유효한 직접 문단 모양은 스타일의 개요 기본값보다 우선한다.
         shapes = getattr(self.doc_info, 'para_shapes', [])
@@ -1465,10 +1473,8 @@ class SectionParser:
         geometry = {'row': 0, 'col': 0, 'row_span': 1, 'col_span': 1}
         data = lh_node['record'].data
         if len(data) >= 16:
-            geometry['col'] = struct.unpack_from("<H", data, 8)[0]
-            geometry['row'] = struct.unpack_from("<H", data, 10)[0]
-            geometry['col_span'] = struct.unpack_from("<H", data, 12)[0]
-            geometry['row_span'] = struct.unpack_from("<H", data, 14)[0]
+            geometry['col'], geometry['row'], geometry['col_span'], geometry['row_span'] = (
+                struct.unpack_from("<4H", data, 8))
         return geometry
 
     def _validate_cell_geometries(

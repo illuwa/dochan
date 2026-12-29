@@ -3,6 +3,7 @@
  * No generated code, external parser code, or private CPython API is used. */
 #define Py_LIMITED_API 0x03090000
 #include <Python.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -460,9 +461,65 @@ static PyType_Spec scanner_spec = {
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC, scanner_slots
 };
 
+static PyObject *
+png_undo_row(PyObject *self, PyObject *args)
+{
+    (void)self;
+    PyObject *row_obj, *prev_obj;
+    Py_ssize_t bpp;
+    int filter;
+    if (!PyArg_ParseTuple(args, "O!O!ni", &PyByteArray_Type, &row_obj,
+                          &PyByteArray_Type, &prev_obj, &bpp, &filter))
+        return NULL;
+    Py_ssize_t width = PyByteArray_Size(row_obj);
+    if (row_obj == prev_obj || width != PyByteArray_Size(prev_obj) ||
+        bpp < 1 || bpp > width || filter < 1 || filter > 4) {
+        PyErr_SetString(PyExc_ValueError, "invalid PNG predictor row");
+        return NULL;
+    }
+    unsigned char *row = (unsigned char *)PyByteArray_AsString(row_obj);
+    const unsigned char *prev = (const unsigned char *)PyByteArray_AsString(prev_obj);
+    if (row == NULL || prev == NULL)
+        return NULL;
+
+    /* Assignment to unsigned char wraps each sum independently. */
+    switch (filter) {
+    case 1: /* Sub */
+        for (Py_ssize_t i = bpp; i < width; i++)
+            row[i] += row[i - bpp];
+        break;
+    case 2: /* Up */
+        for (Py_ssize_t i = 0; i < width; i++)
+            row[i] += prev[i];
+        break;
+    case 3: /* Average */
+        for (Py_ssize_t i = 0; i < width; i++) {
+            int left = i >= bpp ? row[i - bpp] : 0;
+            row[i] += (left + prev[i]) >> 1;
+        }
+        break;
+    case 4: /* Paeth */
+        for (Py_ssize_t i = 0; i < width; i++) {
+            int left = i >= bpp ? row[i - bpp] : 0;
+            int up = prev[i];
+            int upper_left = i >= bpp ? prev[i - bpp] : 0;
+            int p = left + up - upper_left;
+            int pa = abs(p - left), pb = abs(p - up), pc = abs(p - upper_left);
+            row[i] += pa <= pb && pa <= pc ? left : pb <= pc ? up : upper_left;
+        }
+        break;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyMethodDef module_methods[] = {
+    {"png_undo_row", png_undo_row, METH_VARARGS, "Reverse one validated PNG predictor row in place."},
+    {NULL, NULL, 0, NULL}
+};
+
 static struct PyModuleDef module_def = {
     PyModuleDef_HEAD_INIT, "_cscan", "Optional handwritten PDF content scanner.",
-    0, NULL, NULL, NULL, NULL, NULL
+    0, module_methods, NULL, NULL, NULL, NULL
 };
 
 PyMODINIT_FUNC

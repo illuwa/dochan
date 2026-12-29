@@ -1027,24 +1027,24 @@ class PDFReader:
                                                   truetype=str(font.get("Subtype")) == "TrueType")
 
     def _cid_widths(self, pdf: PDFFile, font: dict) -> WidthMap:
-        descendants = pdf.resolve(font.get("DescendantFonts"))
+        resolve = pdf.resolve
+        descendants = resolve(font.get("DescendantFonts"))
         cid_font = None
         if isinstance(descendants, list) and descendants:
-            cid_font = pdf.resolve(descendants[0])
+            cid_font = resolve(descendants[0])
         if not isinstance(cid_font, dict):
             return WidthMap({}, 1000.0)
-        dw = pdf.resolve(cid_font.get("DW"))
+        dw = resolve(cid_font.get("DW"))
         default = float(dw) if isinstance(dw, (int, float)) else 1000.0
-        w = pdf.resolve(cid_font.get("W"))
+        w = resolve(cid_font.get("W"))
         if isinstance(w, list):
             resolved = []
             budget = 65536
             truncated = len(w) > 65536
-            for item in w[:65536]:
-                value = pdf.resolve(item)
+            for value in map(resolve, w[:65536]):
                 if isinstance(value, list):
                     truncated = truncated or len(value) > budget
-                    resolved.append([pdf.resolve(entry) for entry in value[:budget]])
+                    resolved.append(list(map(resolve, value[:budget])))
                     budget -= min(len(value), budget)
                 else:
                     resolved.append(value)

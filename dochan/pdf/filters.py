@@ -1,8 +1,18 @@
 """PDF 스트림 필터 해제 — 표준 라이브러리만 사용."""
 import base64
 import binascii
+import os
 import zlib
 from typing import List, Optional
+
+_png_undo_row = None
+if os.environ.get("DOCHAN_DISABLE_ACCEL") != "1":
+    try:
+        from . import _cscan
+    except ImportError:
+        pass
+    else:
+        _png_undo_row = getattr(_cscan, "png_undo_row", None)
 
 MAX_DECODED_SIZE = 50 * 1024 * 1024
 # Packed samples take up to eight Python decode steps per byte. Bound work
@@ -172,6 +182,7 @@ def _apply_png_predictor(data: bytes, columns: int, colors: int, bits: int,
     stride = row_width + 1  # 행마다 필터 타입 1바이트 선행
     out = bytearray()
     prev = bytearray(row_width)
+    undo_row = _png_undo_row
     pos = 0
     n = len(data)
     while pos < n:
@@ -183,6 +194,8 @@ def _apply_png_predictor(data: bytes, columns: int, colors: int, bits: int,
         pos += stride
         if filter_type == 0:
             pass
+        elif undo_row is not None and 1 <= filter_type <= 4:
+            undo_row(row, prev, bpp, filter_type)
         elif filter_type == 1:  # Sub
             for i in range(bpp, row_width):
                 row[i] = (row[i] + row[i - bpp]) & 0xFF

@@ -451,6 +451,8 @@ def _short_dash_runs(segments, tolerance, *, minimum=3, precision=1e-7):
                 axes[('h', segment.y0)].add((segment.x0, segment.x1))
     result = {'h': defaultdict(list), 'v': defaultdict(list)}
     for (axis, coord), parts in axes.items():
+        if len(parts) < minimum:
+            continue
         run = []
         gap = None
         for lo, hi in sorted(parts):
@@ -580,7 +582,10 @@ def _nested_segments(segments, short_segments, fragments, tolerance):
         return None
     dotted = list(_dotted_lines(short_segments, tolerance)) if short_segments and len(short_segments) >= 8 else []
     # 한 쪽에 외곽선 4개와 2행 이상의 독립 열 3개가 있어야 한다.
-    flow = len(segments) >= 4 + 3 * 5 and sum(f.text == '→' for f in fragments) >= 2
+    flow = False
+    if len(segments) >= 4 + 3 * 5:
+        arrows = (f.text == '→' for f in fragments)
+        flow = any(arrows) and any(arrows)
     if not (dotted or flow) or len(dotted) > MAX_COMPONENT_LINES:
         return None
     if not all(isinstance(f.text, str) for f in fragments):

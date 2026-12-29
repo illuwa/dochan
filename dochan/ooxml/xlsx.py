@@ -48,6 +48,7 @@ MAX_DIAGNOSTIC_PATH_CHARS = 256
 # workbooks peak near 2.3 million cell characters (2026-10-04, 1,097 files).
 MIN_CELL_TEXT_CHARS = 8 * 1024 * 1024
 CELL_TEXT_CHARS_PER_INPUT_BYTE = 4
+_CELL_REFERENCE = re.compile(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})")
 
 
 def _attr(elem, namespace: str, name: str) -> str:
@@ -177,6 +178,7 @@ class XLSXReader(SpreadsheetNumberFormatter):
         self._document_range_cells_used = 0
         self._document_range_budget_exhausted = False
         self._text_format_cache = {}
+        self._format_metadata_cache = {}
         with OOXMLPackage(file_path, doc.errors) as package:
             self._package = package
             core_elements = core_property_elements(read_core_properties(package), "xlsx")
@@ -341,8 +343,11 @@ class XLSXReader(SpreadsheetNumberFormatter):
     def _cell_run(self, cell_elem, text: str, provenance) -> TextRun:
         """셀 텍스트 런 생성 — cellXfs fontId 기반 bold/italic 서식 적용."""
         run = TextRun(text=text, provenance=provenance)
+        raw_style = cell_elem.get("s", "")
+        if not raw_style:
+            return run
         try:
-            style_index = int(cell_elem.get("s", ""))
+            style_index = int(raw_style)
         except ValueError:
             return run
         xf_fonts = getattr(self, "_xf_fonts", [])
@@ -634,7 +639,7 @@ class XLSXReader(SpreadsheetNumberFormatter):
                             self._errors.append(f"ERR: XLSX implicit column out of bounds: row {row_index + 1}")
                         continue
                     cell_children = self._cell_children(cell_elem)
-                    if not any(name in cell_children for name in ("v", "f", "is")):
+                    if "v" not in cell_children and "f" not in cell_children and "is" not in cell_children:
                         continue
                     self._capture_shared_formula(cell_elem, shared_formulas, cell_children)
                     cell_text = self._cell_text(cell_elem, shared_strings, styles, shared_formulas, cell_children)
@@ -1258,11 +1263,13 @@ class XLSXReader(SpreadsheetNumberFormatter):
             shared_formulas[shared_index] = (formula.text, cell_elem.get("r", ""))
 
     def _is_blank_unreferenced_cell(self, cell_children, cell_ref: str, hyperlinks, comments, merge_span) -> bool:
+        if "v" in cell_children or "f" in cell_children or "is" in cell_children:
+            return False
         if hyperlinks.get(cell_ref) or comments.get(cell_ref):
             return False
         if merge_span and merge_span != (0, 0):
             return False
-        return not any(name in cell_children for name in ("v", "f", "is"))
+        return True
 
     def _sheet_row_index(self, row_elem, fallback: int = 0):
         try:
@@ -1363,7 +1370,7 @@ class XLSXReader(SpreadsheetNumberFormatter):
         return True
 
     def _validated_cell_coordinates(self, cell_ref: str):
-        match = re.fullmatch(r"\$?([A-Za-z]{1,3})\$?([1-9][0-9]{0,6})", cell_ref or "")
+        match = _CELL_REFERENCE.fullmatch(cell_ref or "")
         if not match:
             self._errors.append(f"ERR: XLSX invalid cell reference: {cell_ref}")
             return None
@@ -1585,11 +1592,11 @@ class XLSXReader(SpreadsheetNumberFormatter):
         if cell_type == "d" and (getattr(self, "_strict_iso_dates", False)
                                  or cell_elem.tag == f"{{{STRICT_S_NS}}}c"):
             return self._with_formula(
-                self._format_iso_date(self._value_text(cell_elem, cell_children), self._cell_format(cell_elem, styles)),
+                self._format_iso_date(self._value_text(cell_elem, cell_children), fmt),
                 cell_elem, shared_formulas, cell_children.get("f"),
             )
         return self._with_formula(
-            self._format_cell_value(self._value_text(cell_elem, cell_children), self._cell_format(cell_elem, styles)),
+            self._format_cell_value(self._value_text(cell_elem, cell_children), fmt),
             cell_elem,
             shared_formulas,
             cell_children.get("f"),
@@ -1729,8 +1736,11 @@ class XLSXReader(SpreadsheetNumberFormatter):
         )
 
     def _cell_format(self, cell_elem, styles: List[str]) -> str:
+        raw_style = cell_elem.get("s", "")
+        if not raw_style:
+            return ""
         try:
-            style_index = int(cell_elem.get("s", ""))
+            style_index = int(raw_style)
         except ValueError:
             return ""
         if 0 <= style_index < len(styles):

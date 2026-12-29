@@ -62,7 +62,11 @@ class SpreadsheetNumberFormatter:
             raise ValueError("nonfinite numeric value")
         if number == 0:
             return "0"
-        decimal = Decimal(format(number, ".15g"))
+        rounded = format(number, ".15g")
+        # Fixed notation from .15g already has the required digits and scale.
+        if "e" not in rounded:
+            return rounded
+        decimal = Decimal(rounded)
         # A bounded display contract for both ends of the exponent range.
         if not -10 < decimal.adjusted() < 15:
             digits = format(decimal.normalize(), "E")
@@ -150,20 +154,18 @@ class SpreadsheetNumberFormatter:
             sections = self._format_sections(selected)
             position = 1 if number < 0 and len(sections) > 1 else 2 if number == 0 and len(sections) > 2 else 0
             section = sections[position]
-            if (self._has_unterminated_quote(section)
-                    and re.search(r"[Ee][+-]", self._format_without_literals(section))):
-                # Scientific display cannot place an unclosed literal.
-                return value
-            if (self._has_unterminated_quote(section)
-                    and self._is_fraction_format(section.split('"', 1)[0])):
-                return value
+            if self._has_unterminated_quote(section):
+                # Scientific and fraction displays cannot place an unclosed literal.
+                if (re.search(r"[Ee][+-]", self._format_without_literals(section))
+                        or self._is_fraction_format(section.split('"', 1)[0])):
+                    return value
             shown = abs(number) if number < 0 and position == 1 else number
             if not section or section == '""':
                 return ""
             code = self._format_code_tokens(section)
             if re.search(r"general", code, re.I):
                 return self._render_general_section(section, value, number, position, sections[0])
-            if not re.search(r"[0#?@hmsyd]", self._format_code_tokens(section), re.I):
+            if not re.search(r"[0#?@hmsyd]", code, re.I):
                 literal = "".join(token for token, is_format in self._format_literal_tokens(section)
                                   if not is_format)
                 # Color/condition annotations alone cannot hide a numeric value.
@@ -325,6 +327,8 @@ class SpreadsheetNumberFormatter:
 
     def _conditional_format_section(self, fmt: str, number: float) -> str:
         """Select explicit numeric conditions before classifying their tokens."""
+        if "[" not in fmt:
+            return fmt
         sections = self._format_sections(fmt)
         condition = re.compile(r"\[(<=|>=|<>|=|<|>)\s*(-?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?)\s*\]")
         # Keep offsets while masking literals, so removing an actual condition
@@ -1249,6 +1253,8 @@ class SpreadsheetNumberFormatter:
         return tokens
 
     def _format_sections(self, fmt: str) -> List[str]:
+        if ";" not in fmt:
+            return [fmt]
         sections = []
         current = []
         in_quote = False

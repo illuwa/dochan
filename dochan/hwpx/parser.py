@@ -18,6 +18,7 @@ import posixpath
 import re
 import zipfile
 from typing import BinaryIO, Optional, Sequence, Union
+from urllib.parse import unquote
 
 from ..utils import safe_xml as etree
 from ..utils.heading_font import (
@@ -511,6 +512,8 @@ class HWPXParser:
         name_set = set(names)
         seen_sections = set()
         unresolved = 0
+        exact = False  # 표기를 정리하지 않고도 찾은 섹션이 있는가
+        unreadable = False  # 어느 파트인지 알아내지 못한 섹션 참조가 있는가
 
         # 현재 규칙으로는 못 찾고 표기를 정리해서 찾은 그림. 현재 규칙이 정한 매핑은 바꾸지 않는다.
         late_binaries = {}
@@ -551,11 +554,20 @@ class HWPXParser:
 
                 lower = href.lower()
                 if 'section' in lower and lower.endswith('.xml'):
-                    section = self._manifest_section(hpf, href, full_path, name_set)
+                    if href.endswith('.xml') and full_path in name_set:
+                        exact = True
+                        add_section(full_path)
+                        continue
+                    section = self._manifest_section(hpf, href)
                     if section is None:
                         unresolved += 1
-                    else:
+                        unreadable = True
+                    elif _is_body_section(section):
                         add_section(section)
+                    elif section.startswith('Contents/'):
+                        unreadable = True  # 본문인지 이름만으로는 알 수 없다
+                elif '.xml' in lower and 'section' in unquote(lower):
+                    unreadable = True
             break
 
         for item_id, bin_path in late_binaries.items():
@@ -570,6 +582,8 @@ class HWPXParser:
             for name in sorted(names):
                 if 'section' in name.lower() and name.endswith('.xml'):
                     add_section(name)
+        elif unreadable and not exact:
+            self._fill_missing_sections()
 
         # 섹션을 하나도 읽기 전에 문서를 거부한다(엔트리 수·해제 총량 상한과 같은 처리).
         # 서로 다른 섹션 파트는 패키지 엔트리 수(MAX_ARCHIVE_ENTRIES)를 넘지 못한다.
@@ -579,12 +593,23 @@ class HWPXParser:
                 f"{len(self._section_files)} > {MAX_SECTION_COUNT}"
             )
 
-    def _manifest_section(self, manifest: str, href: str, full_path: str, name_set):
-        """섹션 href 가 가리키는 ZIP 항목 이름. 패키지에서 찾지 못하면 None."""
-        if full_path in name_set:
-            return full_path
-        # 위 규칙으로 못 찾은 표기만 정리해서 다시 본다. 고르는 순서는 위 규칙과 같게
-        # Contents/ 아래가 먼저이고, 그 다음이 적힌 그대로(루트 기준), 매니페스트 폴더 기준이다.
+    def _fill_missing_sections(self):
+        """정리한 표기로 일부만 찾았을 때, 이름 탐색이면 읽었을 본문 섹션을 채운다."""
+        found = {posixpath.basename(_normalize_part_name(name)).lower() for name in self._section_files}
+        missing = [
+            actual for name, actual in self._part_name_map.items()
+            if actual.endswith('.xml') and 'section' in name.lower()
+            and (name.startswith('Contents/') or _is_body_section(name))
+            and posixpath.basename(name).lower() not in found
+        ]
+        if missing:
+            # 빠진 섹션의 자리는 매니페스트로 알 수 없어 번호 순서(짧은 이름 먼저)로 놓는다.
+            self._section_files = sorted(self._section_files + missing, key=lambda name: (len(name), name))
+
+    def _manifest_section(self, manifest: str, href: str):
+        """표기를 정리한 섹션 href 가 가리키는 ZIP 항목 이름. 패키지에서 찾지 못하면 None."""
+        # 고르는 순서는 정리하지 않은 표기와 같게 Contents/ 아래가 먼저이고,
+        # 그 다음이 적힌 그대로(루트 기준), 매니페스트 폴더 기준이다.
         root_name, local_name = _manifest_href_names(manifest, href)
         candidates = []
         if root_name is not None:
@@ -2079,6 +2104,13 @@ def _normalize_part_name(name: str) -> str:
     ):
         raise ValueError(f"invalid HWPX part name: {name!r}")
     return normalized
+
+
+def _is_body_section(name: str) -> bool:
+    """정리한 표기로 찾은 파트를 본문 섹션으로 볼지 정한다. 매니페스트에는 본문이 아닌 XML 도 적힌다."""
+    name = name.replace('\\', '/')
+    return (not name.startswith(('BinData/', 'Chart/'))
+            and re.fullmatch(r'section[0-9]+\.xml', posixpath.basename(name), re.IGNORECASE) is not None)
 
 
 def _manifest_href_names(manifest: str, href: str):

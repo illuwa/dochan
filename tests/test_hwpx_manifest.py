@@ -276,6 +276,99 @@ def test_unresolved_references_are_reported_when_the_name_scan_takes_over():
     assert document.errors == ["WARN: HWPX content.hpf 의 섹션 참조 1개를 패키지에서 찾지 못함"]
 
 
+# ── 일부만 풀린 매니페스트 ──
+
+
+@pytest.mark.parametrize("unreadable", [
+    "Contents/%73ection1.xml", "Contents/section1.xml ", "/Contents/section1.xml",
+])
+def test_partly_resolved_manifest_does_not_drop_the_other_sections(unreadable):
+    # 앞 표기만 풀리면 이름 탐색이 돌지 않아 section1 이 사라졌다.
+    parts = {"Contents/content.hpf": _manifest("./section0.xml", unreadable)}
+    parts.update(_numbered(2))
+
+    assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
+def test_filled_sections_keep_numeric_order():
+    parts = {"Contents/content.hpf": _manifest(
+        "Contents/%73ection0.xml", *["./section%d.xml" % index for index in range(1, 12)])}
+    parts.update(_numbered(12))
+
+    assert _texts(_parse(parts)) == ["S%d" % index for index in range(12)]
+
+
+def test_filling_does_not_take_xml_outside_the_body():
+    parts = {"Contents/content.hpf": _manifest("./section0.xml", "Contents/%73ection1.xml"),
+             "BinData/section_data.xml": _section("DATA")}
+    parts.update(_numbered(2))
+
+    assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
+def test_fully_resolved_manifest_does_not_add_unlisted_sections():
+    parts = {"Contents/content.hpf": _manifest("./section0.xml")}
+    parts.update(_numbered(2))
+
+    assert _texts(_parse(parts)) == ["S0"]
+
+
+# ── 섹션이 아닌 XML ──
+
+
+@pytest.mark.parametrize("name, href", [
+    ("BinData/section_data.xml", "BinData/section_data.xml"),
+    ("BinData/section1.xml", "BinData/section1.xml"),
+    ("Chart/section1.xml", "../Chart/section1.xml"),
+    ("Custom/section-info.xml", "Custom/section-info.xml"),
+    ("Contents/sectionStyles.XML", "Contents/sectionStyles.XML"),
+    ("Contents/sectionInfo.xml", "../Contents/sectionInfo.xml"),
+])
+@pytest.mark.parametrize("data", [_section("DATA"), "<broken"])
+def test_xml_that_is_not_a_body_section_is_left_out(name, href, data):
+    parts = {"Contents/content.hpf": _manifest("Contents/section0.xml", href), name: data}
+    parts.update(_numbered(1))
+
+    document = _parse(parts)
+
+    assert _texts(document) == ["S0"]
+    assert document.errors == []
+
+
+def test_only_a_non_section_reference_leaves_the_name_scan_on():
+    parts = {"Contents/content.hpf": _manifest("Extra/sectioninfo.XML"), "Extra/sectioninfo.XML": "<info/>"}
+    parts.update(_numbered(2))
+
+    document = _parse(parts)
+
+    assert _texts(document) == ["S0", "S1"]
+    assert document.errors == []
+
+
+def test_non_section_xml_does_not_count_toward_the_limit(monkeypatch):
+    monkeypatch.setattr(hwpx_module, "MAX_SECTION_COUNT", 2)
+    extra = ["BinData/section_d%d.xml" % index for index in range(3)]
+    parts = {"Contents/content.hpf": _manifest("section0.xml", "section1.xml", *extra)}
+    parts.update(_numbered(2))
+    parts.update({name: "<a/>" for name in extra})
+
+    document = _parse(parts)
+
+    assert _texts(document) == ["S0", "S1"]
+    assert document.errors == []
+
+
+@pytest.mark.parametrize("name, href", [
+    ("Contents/section_extra.xml", "./section_extra.xml"),
+    ("Sections/section1.xml", "../Sections/section1.xml"),
+])
+def test_other_body_section_names_are_still_read(name, href):
+    parts = {"Contents/content.hpf": _manifest("./section0.xml", href), name: _section("S1")}
+    parts.update(_numbered(1))
+
+    assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
 # ── 그림 href 표기 ──
 
 

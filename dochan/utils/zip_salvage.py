@@ -372,6 +372,14 @@ def _has_relationship_refs(archive, names, part):
 def _prove_hwpx(archive, names):
     from ..hwpx.parser import HWPXParser, MAX_SECTION_COUNT, MAX_SECTION_XML_SIZE, _normalize_part_name
 
+    checked = set()
+
+    def check_once(part, xml=False):
+        # 참조마다 다시 검사하면 작은 파일이 참조 수만큼 CPU 를 쓴다.
+        if (part, xml) not in checked:
+            _checked_part(archive, names, part, xml=xml)
+            checked.add((part, xml))
+
     header = _checked_part(archive, names, 'Contents/header.xml', xml=True)
     raw_count = header.get('secCnt', '')
     if not re.fullmatch(r'[0-9]{1,4}', raw_count):
@@ -388,7 +396,7 @@ def _prove_hwpx(archive, names):
         for node in container.iter():
             path = node.get('full-path')
             if path:
-                _checked_part(archive, names, _validate_part_name(path))
+                check_once(_validate_part_name(path))
     manifest = next((name for name in ('Contents/content.hpf', 'content.hpf') if name in names), None)
     if manifest:
         root = _checked_part(archive, names, manifest, xml=True)
@@ -401,7 +409,7 @@ def _prove_hwpx(archive, names):
             if 'section' in target.lower():
                 sections.add(target)
             elif target.startswith('Chart/'):
-                _checked_part(archive, names, target, xml=True)
+                check_once(target, xml=True)
     else:
         ordered = [f'Contents/section{index}.xml' for index in range(count)]
         if sorted(ordered) != ordered:
@@ -439,7 +447,7 @@ def _prove_hwpx(archive, names):
                     if len(charts) > MAX_ARCHIVE_ENTRIES:
                         raise ValueError('HWPX chart reference limit')
     for chart in charts:
-        _checked_part(archive, names, chart, xml=True)
+        check_once(chart, xml=True)
 
 
 def _prove_body(archive, kind):

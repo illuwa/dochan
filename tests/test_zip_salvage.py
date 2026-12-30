@@ -488,6 +488,47 @@ def test_hwpx_salvage_valid_uppercase_section_is_still_read():
     assert any(error.startswith(_WARN_PREFIX) for error in document.errors)
 
 
+def _count_checks(monkeypatch, parts):
+    original, checked = zip_salvage._checked_part, []
+
+    def recorded(archive, names, name, **options):
+        checked.append(name)
+        return original(archive, names, name, **options)
+
+    monkeypatch.setattr(zip_salvage, "_checked_part", recorded)
+    zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx").close()
+    return checked.count("Chart/chart1.xml")
+
+
+@pytest.mark.parametrize("section_reference", ["", '<chart chartIDRef="Chart/chart1.xml"/>'])
+def test_hwpx_salvage_checks_a_repeated_chart_once(monkeypatch, section_reference):
+    # 참조마다 다시 검사하면 수백 바이트 파일이 CPU 를 몇 초씩 쓴다.
+    parts = _hwpx_parts()
+    parts["Contents/section0.xml"] = "<sec>%s</sec>" % section_reference
+    parts["Chart/chart1.xml"] = "<chart/>"
+    parts["Contents/content.hpf"] = "<package>%s</package>" % ('<item href="Chart/chart1.xml"/>' * 50)
+
+    assert _count_checks(monkeypatch, parts) == 1
+
+
+def test_hwpx_salvage_checks_a_repeated_container_path_once(monkeypatch):
+    parts = _hwpx_parts()
+    parts["Chart/chart1.xml"] = "<chart/>"
+    parts["META-INF/container.xml"] = "<container>%s</container>" % ('<rootfile full-path="Chart/chart1.xml"/>' * 50)
+
+    assert _count_checks(monkeypatch, parts) == 1
+
+
+def test_hwpx_salvage_still_parses_a_chart_already_listed_in_the_container():
+    # container.xml 은 CRC 만 본다. 그 뒤의 차트 참조가 XML 검사까지 건너뛰면 안 된다.
+    parts = _hwpx_parts()
+    parts["Chart/chart1.xml"] = "<chart>"
+    parts["META-INF/container.xml"] = '<container><rootfile full-path="Chart/chart1.xml"/></container>'
+    parts["Contents/content.hpf"] = '<package><item href="Chart/chart1.xml"/></package>'
+    with pytest.raises(zip_salvage.ZipSalvageError, match=_ERR_PREFIX):
+        zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
+
+
 @pytest.mark.parametrize("extension,parts,expected", [
     ("hwp", _hwpx_parts(), "hwpx"), ("hwpx", _docx_parts(), "docx"),
 ])

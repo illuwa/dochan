@@ -274,7 +274,7 @@ toml = [
 
 [[package]]
 name = "dochan"
-version = "1.24.1"
+version = "1.24.2"
 source = { editable = "." }
 
 [package.optional-dependencies]

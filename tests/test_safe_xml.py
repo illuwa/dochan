@@ -35,6 +35,7 @@ def test_reject_declarations_before_tree_parser(declaration, encoding, monkeypat
     (b'<?xml version="1.0"?><!-- c --><p:sec xmlns:p="u"/>', "sec"),
     ('<?xml version="1.0" encoding="UTF-16"?><sec/>'.encode("utf-16"), "sec"),
     (b"\xef\xbb\xbf<sec><other/></sec><junk", "sec"),
+    (b"<!--" + b"a" * 5000 + b"--><sec/>", "sec"),  # Expat 2.6+ defers reparsing an unfinished token
     (b"<!DOCTYPE sec><sec/>", None),
     (b"<!--" + b"a" * 65536 + b"--><sec/>", None),
     (b"<broken", None),

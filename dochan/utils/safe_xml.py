@@ -222,6 +222,7 @@ def root_name(stream):
     try:
         for size in (4096, 61440):  # two feeds: old Expat rescans an unfinished token on every feed
             parser.Parse(stream.read(size), False)
+        parser.Parse(b'', True)  # Expat 2.6+ may still hold back what it was fed
     except _RootReached:
         return names[0].rpartition(':')[2]
     except (expat.ExpatError, ForbiddenDTD, LookupError):

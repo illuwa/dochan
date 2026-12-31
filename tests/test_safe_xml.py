@@ -31,6 +31,22 @@ def test_reject_declarations_before_tree_parser(declaration, encoding, monkeypat
     assert time.process_time() - started < 2
 
 
+@pytest.mark.parametrize("data, expected", [
+    (b'<?xml version="1.0"?><!-- c --><p:sec xmlns:p="u"/>', "sec"),
+    ('<?xml version="1.0" encoding="UTF-16"?><sec/>'.encode("utf-16"), "sec"),
+    (b"\xef\xbb\xbf<sec><other/></sec><junk", "sec"),
+    (b"<!DOCTYPE sec><sec/>", None),
+    (b"<!--" + b"a" * 65536 + b"--><sec/>", None),
+    (b"<broken", None),
+    (b"\x00\x01binary", None),
+    (b"", None),
+])
+def test_root_name_reads_only_the_start(data, expected):
+    stream = BytesIO(data)
+    assert xml.root_name(stream) == expected
+    assert stream.tell() <= 65536
+
+
 def test_depth_and_size_limits():
     with pytest.raises(ValueError, match="depth"):
         xml.fromstring(b'<r>' * 10000 + b'</r>' * 10000)

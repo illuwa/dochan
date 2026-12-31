@@ -209,6 +209,26 @@ def check_prolog(data):
         raise XMLSyntaxError(str(exc)) from exc
 
 
+def root_name(stream):
+    """Local name of the root element, reading at most 64KiB; None when that does not tell."""
+    names = []
+
+    def root(name, attrs):
+        names.append(name)
+        raise _RootReached()
+
+    parser = _prolog_parser()
+    parser.StartElementHandler = root
+    try:
+        for size in (4096, 61440):  # two feeds: old Expat rescans an unfinished token on every feed
+            parser.Parse(stream.read(size), False)
+    except _RootReached:
+        return names[0].rpartition(':')[2]
+    except (expat.ExpatError, ForbiddenDTD, LookupError):
+        pass
+    return None
+
+
 class XMLParser:
     """Options for the single safe parser, retained at call sites for clarity."""
     def __init__(self, *, resolve_entities=False, load_dtd=False, no_network=True,

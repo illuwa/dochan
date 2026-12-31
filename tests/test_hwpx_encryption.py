@@ -37,12 +37,14 @@ def _encrypt(key, iv, data):
     return bytes(result)
 
 
-def _package(path, *, password='private-password', change=None, with_image=False, only=None):
+def _package(path, *, password='private-password', change=None, with_image=False, only=None, extra=None):
     parts = {
         'Contents/header.xml': b'<head/>',
         'Contents/section0.xml': SECTION,
         'Preview/PrvText.txt': b'Encrypted body',
     }
+    parts.update(extra or {})
+    parts = {name: plain for name, plain in parts.items() if plain is not None}
     if with_image:
         parts['Contents/section0.xml'] = SECTION.replace(
             b'</hp:run>', b'<hp:pic><hp:img binaryItemIDRef="image1"/>'
@@ -113,6 +115,37 @@ def test_hwpx_open_password_reads_encrypted_body(tmp_path):
     doc = Dochan(str(_package(tmp_path / 'encrypted.hwpx')), password='private-password').doc
     assert not doc.errors
     assert 'Encrypted body' in to_markdown(doc)
+
+
+def test_name_scan_in_an_encrypted_package_decrypts_each_part_once(tmp_path, monkeypatch):
+    # 루트를 보려고 따로 복호화하면 문서 전체의 AES 작업량 상한을 두 번 쓴다.
+    from dochan.hwpx import parser as hwpx_module
+    calls = []
+
+    def counted(data, *args, **kwargs):
+        calls.append(data)
+        return decrypt_part(data, *args, **kwargs)
+
+    monkeypatch.setattr(hwpx_module, 'decrypt_part', counted)
+    path = _package(tmp_path / 'encrypted.hwpx', extra={
+        'Contents/sectionInfo.xml': SECTION.replace(b'hs:sec', b'hs:info').replace(b'body', b'note'),
+        'Body/section_1.xml': SECTION.replace(b'body', b'tail'),
+    })
+    doc = HWPXParser().parse(str(path), password='private-password', include_assets=False)
+
+    assert [s.elements[0].text for s in doc.sections] == ['Encrypted tail', 'Encrypted body']
+    assert not doc.errors
+    probe = 1  # 암호 확인용으로 가장 작은 파트를 한 번 더 읽는다
+    assert len(calls) == len(set(calls)) + probe
+
+
+def test_encrypted_package_without_a_section_is_reported(tmp_path):
+    path = _package(tmp_path / 'encrypted.hwpx', extra={
+        'Contents/section0.xml': None, 'Contents/sectionInfo.xml': SECTION.replace(b'hs:sec', b'hs:info')})
+    doc = HWPXParser().parse(str(path), password='private-password')
+
+    assert doc.sections == []
+    assert doc.errors == ['ERR: HWPX section parts not found']
 
 
 @pytest.mark.parametrize('password', [None, 'incorrect-private-password'])

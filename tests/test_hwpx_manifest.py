@@ -24,6 +24,11 @@ def _section(text, extra=""):
     return '<hs:sec %s><hp:p><hp:run><hp:t>%s</hp:t>%s</hp:run></hp:p></hs:sec>' % (_NS, text, extra)
 
 
+def _not_section(text):
+    """섹션처럼 문단이 들었지만 루트가 sec 이 아닌 XML."""
+    return _section(text).replace("hs:sec", "hs:info")
+
+
 def _numbered(count, folder="Contents/"):
     return {"%ssection%d.xml" % (folder, index): _section("S%d" % index) for index in range(count)}
 
@@ -300,13 +305,22 @@ def test_filled_sections_keep_numeric_order():
 
 @pytest.mark.parametrize("name", [
     "BinData/section_data.xml", "Contents/BinData/section_data.xml", "Custom/section-info.xml",
+    "Contents/sectionInfo.xml", "Custom/section9.xml",
 ])
 def test_filling_does_not_take_xml_outside_the_body(name):
     parts = {"Contents/content.hpf": _manifest("./section0.xml", "Contents/%73ection1.xml"),
-             name: _section("DATA")}
+             name: _not_section("DATA")}
     parts.update(_numbered(2))
 
     assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
+@pytest.mark.parametrize("name", ["Contents/BinData/section1.xml", "Custom/Chart/section1.xml", "Body/section_1.xml"])
+def test_filling_takes_a_section_wherever_it_is(name):
+    parts = {"Contents/content.hpf": _manifest("./section0.xml", "Contents/%73ection1.xml"), name: _section("S1")}
+    parts.update(_numbered(1))
+
+    assert sorted(_texts(_parse(parts))) == ["S0", "S1"]
 
 
 def test_fully_resolved_manifest_does_not_add_unlisted_sections():
@@ -380,10 +394,11 @@ def test_other_body_section_names_are_still_read(name, href):
 ], ids=["no-manifest", "no-section-reference", "unreadable-reference", "missing-reference"])
 @pytest.mark.parametrize("name", [
     "BinData/section_data.xml", "BinData/section0.xml", "Chart/section1.xml", "Custom/section-info.xml",
-    "BinData\\section_data.xml", "Contents/BinData/section_data.xml",
+    "BinData\\section_data.xml", "Contents/BinData/section_data.xml", "Contents/sectionInfo.xml",
+    "Custom/section1.xml", "bindata/section1.xml",
 ])
 def test_name_scan_leaves_out_xml_outside_the_body(manifest, name):
-    parts = {name: _section("DATA")}
+    parts = {name: _not_section("DATA")}
     if manifest:
         parts["Contents/content.hpf"] = manifest
     parts.update(_numbered(2))
@@ -411,6 +426,8 @@ def test_name_scan_reports_a_package_with_only_non_section_xml():
 
 @pytest.mark.parametrize("name", [
     "section1.xml", "Contents/section_extra.xml", "Sections/section1.xml", "Package/Contents/SECTION1.xml",
+    "Body/section_1.xml", "Custom/sectionA.xml", "Foo/BinData/section1.xml", "Contents/Chart/section1.xml",
+    "section/../Contents/body1.xml",
 ])
 def test_name_scan_still_reads_other_body_sections(name):
     parts = {name: _section("S1")}
@@ -419,12 +436,63 @@ def test_name_scan_still_reads_other_body_sections(name):
     assert sorted(_texts(_parse(parts))) == ["S0", "S1"]
 
 
-def test_name_scan_keeps_an_unusual_name_when_it_is_the_only_body():
-    # 본문 이름이 하나도 없으면 빈 문서로 만들지 않고 전처럼 읽는다.
-    document = _parse({"Body/section_main.xml": _section("BODY"), "BinData/section_data.xml": _section("DATA")})
+@pytest.mark.parametrize("name", [
+    "Body/section_main.xml", "Foo/BinData/section1.xml", "Contents/Chart/section0.xml", "section/../Contents/body0.xml",
+])
+def test_name_scan_keeps_the_only_body_next_to_a_non_section_file(name):
+    # 본문처럼 보이는 이름의 비섹션 파일이 실제 본문을 밀어내면 안 된다.
+    document = _parse({"Contents/sectionInfo.xml": _not_section("INFO"), name: _section("BODY")})
 
     assert _texts(document) == ["BODY"]
     assert document.errors == []
+
+
+@pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?><!--%s-->' % ("a" * 10000)])
+def test_name_scan_finds_the_root_after_a_long_prolog(prefix):
+    parts = {"Contents/sectionInfo.xml": prefix + _not_section("INFO"), "Body/section_1.xml": prefix + _section("S1")}
+
+    assert _texts(_parse(parts)) == ["S1"]
+
+
+@pytest.mark.parametrize("data", ["<broken", "", "<!--" + "a" * 70000 + "-->" + _section("S1")])
+def test_name_scan_does_not_drop_a_file_whose_root_is_unknown(data):
+    # 루트를 알 수 없으면 조용히 빼지 않는다. 읽어서 본문이 나오거나 오류가 남는다.
+    parts = {"Body/section_1.xml": data}
+    parts.update(_numbered(1))
+
+    document = _parse(parts)
+
+    assert sorted(_texts(document)) == ["S0", "S1"] or any(
+        error.startswith("ERR: 섹션 Body/section_1.xml") for error in document.errors)
+
+
+def test_name_scan_takes_the_standard_name_without_checking_the_root():
+    # 표준 위치의 파일은 이름만으로 본문이다. 루트 이름이 다른 간이 문서도 전처럼 읽는다.
+    document = _parse({"Contents/section0.xml": _section("S0").replace("hs:sec", "hs:section")})
+
+    assert _texts(document) == ["S0"]
+    assert document.errors == []
+
+
+def test_name_scan_reads_only_the_start_of_each_candidate():
+    reads = []
+
+    class Archive(zipfile.ZipFile):
+        def open(self, name, *args, **kwargs):
+            stream = super().open(name, *args, **kwargs)
+            read = stream.read
+            stream.read = lambda size=-1: reads.append(size) or read(size)
+            return stream
+
+    big = _not_section("X" * 1000000)
+    parser = HWPXParser()
+    with Archive(io.BytesIO(_package({"Custom/section-%d.xml" % index: big for index in range(3)}))) as archive:
+        parser._part_name_map = {name: name for name in archive.namelist()}
+        parser._read_content_hpf(archive)
+    parser._body_tail.close()
+
+    assert parser._section_files == []
+    assert reads and all(0 < size <= 65536 for size in reads) and sum(reads) <= 3 * 65536
 
 
 def test_salvage_is_not_blocked_by_non_section_xml_that_is_not_read():
@@ -439,6 +507,19 @@ def test_salvage_is_not_blocked_by_non_section_xml_that_is_not_read():
 
     assert _texts(document) == ["S0"]
     assert [error[:5] for error in document.errors] == ["WARN:"]
+
+
+def test_salvage_refuses_a_broken_section_with_an_unusual_name():
+    data = _package({
+        "Contents/header.xml": '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" secCnt="1"/>',
+        "Contents/section0.xml": _section("S0"),
+        "Custom/sectionA.xml": _section("SA")[:-20],
+    })
+
+    document = HWPXParser().parse(io.BytesIO(data[:data.index(b"PK\x01\x02")]))
+
+    assert document.sections == []
+    assert any(error.startswith("ERR: 손상된 ZIP 문서") for error in document.errors)
 
 
 # ── 그림 href 표기 ──

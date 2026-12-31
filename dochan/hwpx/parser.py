@@ -11,7 +11,7 @@ KS X 6101:2011 / OWPML 표준 기반.
   BinData/ — 바이너리 데이터 (이미지 등)
 """
 import os
-from io import StringIO
+from io import BytesIO, StringIO
 from itertools import islice
 
 import posixpath
@@ -176,6 +176,7 @@ class HWPXParser:
         self._bin_path_by_id = {}     # content.hpf 의 item id → zip 내 전체 경로
         self._bin_path_by_stem = {}   # 파일명(확장자 제외) → zip 내 전체 경로 (폴백)
         self._section_files = []
+        self._unproven_sections = set()  # 이름 탐색으로 골랐지만 루트를 아직 확인하지 못한 섹션
         self._char_shapes = []        # 본문 서식 조회용 (dict 목록)
         self._char_shapes_by_id = {}  # charPr id → 본문 서식 (XML 등장 순서와 무관)
         self._para_prs = {}           # paraPr id → {'heading_type', 'heading_level'}
@@ -306,11 +307,8 @@ class HWPXParser:
                 # 글자모양/문단모양/스타일 파싱
                 self._parse_header_xml(zf)
 
-                if not self._section_files:
-                    self.errors.append("ERR: HWPX section parts not found")
-
                 # 각 섹션 파싱
-                for sf in self._section_files:
+                for sf in list(self._section_files):
                     try:
                         info = zf.getinfo(sf)
                         if info.file_size > MAX_SECTION_XML_SIZE + (
@@ -326,12 +324,18 @@ class HWPXParser:
                         self._section_parents = None
                         self._section_cell_nodes = None
                         xml_data = self._read_zip_part(zf, sf, MAX_SECTION_XML_SIZE)
+                        if sf in self._unproven_sections and etree.root_name(BytesIO(xml_data)) not in (None, 'sec'):
+                            self._section_files.remove(sf)
+                            continue
                         section = self._parse_section_xml(xml_data, part_name=sf)
                         doc.sections.append(section)
                     except Exception as e:
                         if isinstance(e, HWPXCryptoError):
                             raise
                         self.errors.append(f"ERR: 섹션 {sf} 파싱 실패: {e}")
+
+                if not self._section_files:
+                    self.errors.append("ERR: HWPX section parts not found")
 
                 # 이미지 바이너리 데이터 로드
                 if include_assets:
@@ -579,12 +583,10 @@ class HWPXParser:
 
         # 폴백: content.hpf 가 없거나 섹션을 못 찾은 경우 직접 탐색
         if not self._section_files:
-            body, others = self._section_candidates()
-            # 본문 이름이 하나도 없을 때만 다른 이름도 읽는다(빈 문서로 만들지 않는다).
-            for name in sorted(actual for _, actual in body or others):
+            for name in sorted(actual for _, actual in self._scan_sections(zf)):
                 add_section(name)
         elif unreadable and not exact:
-            self._fill_missing_sections()
+            self._fill_missing_sections(zf)
 
         # 섹션을 하나도 읽기 전에 문서를 거부한다(엔트리 수·해제 총량 상한과 같은 처리).
         # 서로 다른 섹션 파트는 패키지 엔트리 수(MAX_ARCHIVE_ENTRIES)를 넘지 못한다.
@@ -594,22 +596,39 @@ class HWPXParser:
                 f"{len(self._section_files)} > {MAX_SECTION_COUNT}"
             )
 
-    def _section_candidates(self):
-        """이름으로 찾은 섹션 후보 (정리한 이름, ZIP 항목 이름)을 본문과 그 밖으로 나눈다."""
-        body, others = [], []
-        for name, actual in self._part_name_map.items():
-            if (not actual.endswith('.xml') or 'section' not in name.lower()
-                    or not {'BinData', 'Chart'}.isdisjoint(name.split('/'))):
-                continue
-            is_body = name.startswith('Contents/') or _is_body_section(name)
-            (body if is_body else others).append((name, actual))
-        return body, others
+    def _scan_sections(self, zf):
+        """이름에 section 이 든 XML 가운데 본문 섹션을 (정리한 이름, ZIP 항목 이름)으로 고른다.
 
-    def _fill_missing_sections(self):
+        표준 이름(Contents/section<번호>.xml)은 그대로 고르고, 나머지는 루트 요소가 sec 인지 본다. 루트를 알 수 없으면 조용히 빼지 않고 고른다. 읽을 때 본문이 나오거나 오류가 남는다.
+        """
+        found = []
+        for name, actual in self._part_name_map.items():
+            if (not actual.endswith('.xml') or 'section' not in actual.lower()
+                    or name.startswith(('BinData/', 'Chart/'))):
+                continue
+            if re.fullmatch(r'Contents/section[0-9]+\.xml', name):
+                found.append((name, actual))
+                continue
+            root = None
+            # 암호화된 파트를 여기서 풀면 AES 작업량 상한을 두 번 쓴다. 본문을 읽을 때 확인한다.
+            if actual not in self._encrypted_parts:
+                try:
+                    with zf.open(actual) as stream:
+                        root = etree.root_name(stream)
+                except Exception:  # ZIP 코덱마다 예외가 다르다. 손상은 본문을 읽을 때 보고한다.
+                    pass
+            if root is None:
+                self._unproven_sections.add(actual)
+            elif root != 'sec':
+                continue
+            found.append((name, actual))
+        return found
+
+    def _fill_missing_sections(self, zf):
         """정리한 표기로 일부만 찾았을 때, 이름 탐색이면 읽었을 본문 섹션을 채운다."""
         found = {posixpath.basename(_normalize_part_name(name)).lower() for name in self._section_files}
         missing = [
-            actual for name, actual in self._section_candidates()[0]
+            actual for name, actual in self._scan_sections(zf)
             if posixpath.basename(name).lower() not in found
         ]
         if missing:

@@ -298,9 +298,12 @@ def test_filled_sections_keep_numeric_order():
     assert _texts(_parse(parts)) == ["S%d" % index for index in range(12)]
 
 
-def test_filling_does_not_take_xml_outside_the_body():
+@pytest.mark.parametrize("name", [
+    "BinData/section_data.xml", "Contents/BinData/section_data.xml", "Custom/section-info.xml",
+])
+def test_filling_does_not_take_xml_outside_the_body(name):
     parts = {"Contents/content.hpf": _manifest("./section0.xml", "Contents/%73ection1.xml"),
-             "BinData/section_data.xml": _section("DATA")}
+             name: _section("DATA")}
     parts.update(_numbered(2))
 
     assert _texts(_parse(parts)) == ["S0", "S1"]
@@ -367,6 +370,75 @@ def test_other_body_section_names_are_still_read(name, href):
     parts.update(_numbered(1))
 
     assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
+# ── 이름 탐색과 섹션이 아닌 XML ──
+
+
+@pytest.mark.parametrize("manifest", [
+    None, _manifest("Contents/header.xml"), _manifest("Contents/%73ection0.xml"), _manifest("Body/section0.xml"),
+], ids=["no-manifest", "no-section-reference", "unreadable-reference", "missing-reference"])
+@pytest.mark.parametrize("name", [
+    "BinData/section_data.xml", "BinData/section0.xml", "Chart/section1.xml", "Custom/section-info.xml",
+    "BinData\\section_data.xml", "Contents/BinData/section_data.xml",
+])
+def test_name_scan_leaves_out_xml_outside_the_body(manifest, name):
+    parts = {name: _section("DATA")}
+    if manifest:
+        parts["Contents/content.hpf"] = manifest
+    parts.update(_numbered(2))
+
+    assert _texts(_parse(parts)) == ["S0", "S1"]
+
+
+def test_name_scan_does_not_count_non_section_xml_toward_the_limit(monkeypatch):
+    monkeypatch.setattr(hwpx_module, "MAX_SECTION_COUNT", 2)
+    parts = {"BinData/section_d%d.xml" % index: "<a/>" for index in range(3)}
+    parts.update(_numbered(2))
+
+    document = _parse(parts)
+
+    assert _texts(document) == ["S0", "S1"]
+    assert document.errors == []
+
+
+def test_name_scan_reports_a_package_with_only_non_section_xml():
+    document = _parse({"BinData/section_data.xml": _section("DATA"), "Chart/section1.xml": _section("CHART")})
+
+    assert document.sections == []
+    assert document.errors == ["ERR: HWPX section parts not found"]
+
+
+@pytest.mark.parametrize("name", [
+    "section1.xml", "Contents/section_extra.xml", "Sections/section1.xml", "Package/Contents/SECTION1.xml",
+])
+def test_name_scan_still_reads_other_body_sections(name):
+    parts = {name: _section("S1")}
+    parts.update(_numbered(1))
+
+    assert sorted(_texts(_parse(parts))) == ["S0", "S1"]
+
+
+def test_name_scan_keeps_an_unusual_name_when_it_is_the_only_body():
+    # 본문 이름이 하나도 없으면 빈 문서로 만들지 않고 전처럼 읽는다.
+    document = _parse({"Body/section_main.xml": _section("BODY"), "BinData/section_data.xml": _section("DATA")})
+
+    assert _texts(document) == ["BODY"]
+    assert document.errors == []
+
+
+def test_salvage_is_not_blocked_by_non_section_xml_that_is_not_read():
+    # 손상 ZIP 복구는 파서가 고른 섹션을 모두 검사한다. 읽지 않을 파일 때문에 거부하지 않는다.
+    data = _package({
+        "Contents/header.xml": '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" secCnt="1"/>',
+        "Contents/section0.xml": _section("S0"),
+        "BinData/section_data.xml": "<broken",
+    })
+
+    document = HWPXParser().parse(io.BytesIO(data[:data.index(b"PK\x01\x02")]))
+
+    assert _texts(document) == ["S0"]
+    assert [error[:5] for error in document.errors] == ["WARN:"]
 
 
 # ── 그림 href 표기 ──

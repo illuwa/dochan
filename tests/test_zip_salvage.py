@@ -450,7 +450,7 @@ def test_hwpx_salvage_proves_charts_in_uppercase_section():
 
 def test_hwpx_salvage_proves_extra_sections_used_by_name_fallback():
     parts = _hwpx_parts()
-    parts["Other/section-extra.xml"] = '<sec><chart chartIDRef="Chart/missing.xml"/></sec>'
+    parts["Other/section1.xml"] = '<sec><chart chartIDRef="Chart/missing.xml"/></sec>'
     with pytest.raises(zip_salvage.ZipSalvageError, match="Chart/missing.xml"):
         zip_salvage.open_document_zip(io.BytesIO(_without_directory(_zip(parts))), [], kind="hwpx")
 

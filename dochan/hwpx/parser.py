@@ -579,9 +579,10 @@ class HWPXParser:
 
         # 폴백: content.hpf 가 없거나 섹션을 못 찾은 경우 직접 탐색
         if not self._section_files:
-            for name in sorted(names):
-                if 'section' in name.lower() and name.endswith('.xml'):
-                    add_section(name)
+            body, others = self._section_candidates()
+            # 본문 이름이 하나도 없을 때만 다른 이름도 읽는다(빈 문서로 만들지 않는다).
+            for name in sorted(actual for _, actual in body or others):
+                add_section(name)
         elif unreadable and not exact:
             self._fill_missing_sections()
 
@@ -593,14 +594,23 @@ class HWPXParser:
                 f"{len(self._section_files)} > {MAX_SECTION_COUNT}"
             )
 
+    def _section_candidates(self):
+        """이름으로 찾은 섹션 후보 (정리한 이름, ZIP 항목 이름)을 본문과 그 밖으로 나눈다."""
+        body, others = [], []
+        for name, actual in self._part_name_map.items():
+            if (not actual.endswith('.xml') or 'section' not in name.lower()
+                    or not {'BinData', 'Chart'}.isdisjoint(name.split('/'))):
+                continue
+            is_body = name.startswith('Contents/') or _is_body_section(name)
+            (body if is_body else others).append((name, actual))
+        return body, others
+
     def _fill_missing_sections(self):
         """정리한 표기로 일부만 찾았을 때, 이름 탐색이면 읽었을 본문 섹션을 채운다."""
         found = {posixpath.basename(_normalize_part_name(name)).lower() for name in self._section_files}
         missing = [
-            actual for name, actual in self._part_name_map.items()
-            if actual.endswith('.xml') and 'section' in name.lower()
-            and (name.startswith('Contents/') or _is_body_section(name))
-            and posixpath.basename(name).lower() not in found
+            actual for name, actual in self._section_candidates()[0]
+            if posixpath.basename(name).lower() not in found
         ]
         if missing:
             # 빠진 섹션의 자리는 매니페스트로 알 수 없어 번호 순서(짧은 이름 먼저)로 놓는다.

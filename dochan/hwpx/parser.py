@@ -11,7 +11,7 @@ KS X 6101:2011 / OWPML 표준 기반.
   BinData/ — 바이너리 데이터 (이미지 등)
 """
 import os
-from io import BytesIO, StringIO
+from io import StringIO
 from itertools import islice
 
 import posixpath
@@ -108,6 +108,7 @@ _safe_xml_parser = etree.XMLParser(resolve_entities=False, no_network=True)
 # 시퀀스의 후행 바이트는 절대 0x80 미만일 수 없다) 디코딩 전에 바이트 단위로
 # 제거해도 안전하다.
 _INVALID_XML_CHAR_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_SEC_TAG_RE = re.compile(rb"<(?:[^\s<>/:]+:)?sec[\s/>]")
 
 
 def _parse_xml_tolerant(data: bytes, *, sanitize=True):
@@ -176,7 +177,8 @@ class HWPXParser:
         self._bin_path_by_id = {}     # content.hpf 의 item id → zip 내 전체 경로
         self._bin_path_by_stem = {}   # 파일명(확장자 제외) → zip 내 전체 경로 (폴백)
         self._section_files = []
-        self._unproven_sections = set()  # 이름 탐색으로 골랐지만 루트를 아직 확인하지 못한 섹션
+        self._unproven_sections = set()  # 이름 탐색으로 골랐지만 본문인지 아직 확인하지 못한 섹션
+        self._unreadable_candidates = []  # 온전하지만 XML 로 읽을 수 없고 본문도 아닌 후보
         self._char_shapes = []        # 본문 서식 조회용 (dict 목록)
         self._char_shapes_by_id = {}  # charPr id → 본문 서식 (XML 등장 순서와 무관)
         self._para_prs = {}           # paraPr id → {'heading_type', 'heading_level'}
@@ -324,7 +326,7 @@ class HWPXParser:
                         self._section_parents = None
                         self._section_cell_nodes = None
                         xml_data = self._read_zip_part(zf, sf, MAX_SECTION_XML_SIZE)
-                        if sf in self._unproven_sections and etree.root_name(BytesIO(xml_data)) not in (None, 'sec'):
+                        if sf in self._unproven_sections and not self._may_be_section(sf, xml_data):
                             self._section_files.remove(sf)
                             continue
                         section = self._parse_section_xml(xml_data, part_name=sf)
@@ -334,6 +336,10 @@ class HWPXParser:
                             raise
                         self.errors.append(f"ERR: 섹션 {sf} 파싱 실패: {e}")
 
+                if self._unreadable_candidates:
+                    self.errors.append(
+                        f"WARN: XML 로 읽을 수 없고 본문이 아닌 section 이름의 파일 "
+                        f"{len(self._unreadable_candidates)}개를 건너뜀(첫 파일 {self._unreadable_candidates[0]})")
                 if not self._section_files:
                     self.errors.append("ERR: HWPX section parts not found")
 
@@ -583,7 +589,7 @@ class HWPXParser:
 
         # 폴백: content.hpf 가 없거나 섹션을 못 찾은 경우 직접 탐색
         if not self._section_files:
-            for name in sorted(actual for _, actual in self._scan_sections(zf)):
+            for name in sorted(self._scan_sections(zf)):
                 add_section(name)
         elif unreadable and not exact:
             self._fill_missing_sections(zf)
@@ -596,41 +602,49 @@ class HWPXParser:
                 f"{len(self._section_files)} > {MAX_SECTION_COUNT}"
             )
 
-    def _scan_sections(self, zf):
-        """이름에 section 이 든 XML 가운데 본문 섹션을 (정리한 이름, ZIP 항목 이름)으로 고른다.
+    def _may_be_section(self, name, data):
+        """끝까지 읽어 CRC 를 확인한 후보가 본문일 수 있는가."""
+        root = etree.root_name(data)
+        if root is not None:
+            return root == 'sec'
+        # 루트가 sec 이면 그 태그가 글자 그대로 들어 있다. 있으면 본문으로 읽어 오류를 남긴다. NUL 을 빼면 UTF-16 도 같다.
+        if _SEC_TAG_RE.search(data.replace(b'\0', b'')):
+            return True
+        self._unreadable_candidates.append(name)
+        return False
 
-        표준 이름(Contents/section<번호>.xml)은 그대로 고르고, 나머지는 루트 요소가 sec 인지 본다. 루트를 알 수 없으면 조용히 빼지 않고 고른다. 읽을 때 본문이 나오거나 오류가 남는다.
+    def _scan_sections(self, zf, known=()):
+        """이름에 section 이 든 XML 가운데 본문 섹션의 ZIP 항목 이름을 고른다. 파일 이름이 known 에 있으면 뺀다.
+
+        표준 이름(Contents/section<번호>.xml)은 그대로 고르고, 나머지는 내용을 본다. 상한을 넘거나 손상되어
+        내용을 믿을 수 없는 후보도 고른다. 본문을 읽을 때 오류가 남는다.
         """
         found = []
         for name, actual in self._part_name_map.items():
             if (not actual.endswith('.xml') or 'section' not in actual.lower()
-                    or name.startswith(('BinData/', 'Chart/'))):
+                    or name.startswith(('BinData/', 'Chart/')) or posixpath.basename(name).lower() in known):
                 continue
-            if re.fullmatch(r'Contents/section[0-9]+\.xml', name):
-                found.append((name, actual))
-                continue
-            root = None
-            # 암호화된 파트를 여기서 풀면 AES 작업량 상한을 두 번 쓴다. 본문을 읽을 때 확인한다.
-            if actual not in self._encrypted_parts:
-                try:
-                    with zf.open(actual) as stream:
-                        root = etree.root_name(stream)
-                except Exception:  # ZIP 코덱마다 예외가 다르다. 손상은 본문을 읽을 때 보고한다.
-                    pass
-            if root is None:
-                self._unproven_sections.add(actual)
-            elif root != 'sec':
-                continue
-            found.append((name, actual))
+            if not re.fullmatch(r'Contents/section[0-9]+\.xml', name):
+                # 암호화된 파트를 여기서 풀면 AES 작업량 상한을 두 번 쓰고, zipfile 은 bzip2·LZMA 를 출력 상한
+                # 없이 푼다. 둘은 섹션 수 상한을 센 뒤 본문을 읽을 때 확인한다.
+                if (actual in self._encrypted_parts
+                        or zf.getinfo(actual).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+                    self._unproven_sections.add(actual)
+                else:
+                    try:
+                        data = self._read_zip_part(zf, actual, MAX_SECTION_XML_SIZE)
+                    except Exception:  # 상한 초과·CRC 손상 등. 본문을 읽을 때 같은 오류가 남는다.
+                        pass
+                    else:
+                        if not self._may_be_section(actual, data):
+                            continue
+            found.append(actual)
         return found
 
     def _fill_missing_sections(self, zf):
         """정리한 표기로 일부만 찾았을 때, 이름 탐색이면 읽었을 본문 섹션을 채운다."""
         found = {posixpath.basename(_normalize_part_name(name)).lower() for name in self._section_files}
-        missing = [
-            actual for name, actual in self._scan_sections(zf)
-            if posixpath.basename(name).lower() not in found
-        ]
+        missing = self._scan_sections(zf, found)
         if missing:
             # 빠진 섹션의 자리는 매니페스트로 알 수 없어 번호 순서(짧은 이름 먼저)로 놓는다.
             self._section_files = sorted(self._section_files + missing, key=lambda name: (len(name), name))

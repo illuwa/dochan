@@ -209,8 +209,8 @@ def check_prolog(data):
         raise XMLSyntaxError(str(exc)) from exc
 
 
-def root_name(stream):
-    """Local name of the root element, reading at most 64KiB; None when that does not tell."""
+def root_name(data):
+    """Local name of the root element of these bytes; None when it cannot be read."""
     names = []
 
     def root(name, attrs):
@@ -220,12 +220,14 @@ def root_name(stream):
     parser = _prolog_parser()
     parser.StartElementHandler = root
     try:
-        for size in (4096, 61440):  # two feeds: old Expat rescans an unfinished token on every feed
-            parser.Parse(stream.read(size), False)
+        # A few feeds, since most roots are near the start: Expat tokenizes a whole feed even after
+        # the handler raises, and old Expat rescans an unfinished token on every feed.
+        for chunk in (data[:4096], data[4096:65536], data[65536:]):
+            parser.Parse(chunk, False)
         parser.Parse(b'', True)  # Expat 2.6+ may still hold back what it was fed
     except _RootReached:
         return names[0].rpartition(':')[2]
-    except (expat.ExpatError, ForbiddenDTD, LookupError):
+    except (expat.ExpatError, ForbiddenDTD, LookupError, ValueError):  # ValueError: multi-byte encodings
         pass
     return None
 

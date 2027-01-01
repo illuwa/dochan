@@ -37,15 +37,15 @@ def test_reject_declarations_before_tree_parser(declaration, encoding, monkeypat
     (b"\xef\xbb\xbf<sec><other/></sec><junk", "sec"),
     (b"<!--" + b"a" * 5000 + b"--><sec/>", "sec"),  # Expat 2.6+ defers reparsing an unfinished token
     (b"<!DOCTYPE sec><sec/>", None),
-    (b"<!--" + b"a" * 65536 + b"--><sec/>", None),
+    (b"<!--" + b"a" * 200000 + b"--><sec/>", "sec"),
+    (b"<!--" + b"a" * 200000, None),
+    (b'<?xml version="1.0" encoding="euc-kr"?><sec/>', None),
     (b"<broken", None),
     (b"\x00\x01binary", None),
     (b"", None),
 ])
-def test_root_name_reads_only_the_start(data, expected):
-    stream = BytesIO(data)
-    assert xml.root_name(stream) == expected
-    assert stream.tell() <= 65536
+def test_root_name(data, expected):
+    assert xml.root_name(data) == expected
 
 
 def test_depth_and_size_limits():

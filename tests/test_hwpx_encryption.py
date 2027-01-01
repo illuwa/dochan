@@ -139,6 +139,14 @@ def test_name_scan_in_an_encrypted_package_decrypts_each_part_once(tmp_path, mon
     assert len(calls) == len(set(calls)) + probe
 
 
+def test_unreadable_candidate_in_an_encrypted_package_is_a_warning(tmp_path):
+    path = _package(tmp_path / 'encrypted.hwpx', extra={'Custom/section_tmp.xml': b'not xml'})
+    doc = HWPXParser().parse(str(path), password='private-password')
+
+    assert [s.elements[0].text for s in doc.sections] == ['Encrypted body']
+    assert [error[:5] for error in doc.errors] == ['WARN:']
+
+
 def test_encrypted_package_without_a_section_is_reported(tmp_path):
     path = _package(tmp_path / 'encrypted.hwpx', extra={
         'Contents/section0.xml': None, 'Contents/sectionInfo.xml': SECTION.replace(b'hs:sec', b'hs:info')})

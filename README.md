@@ -23,7 +23,7 @@
 
 - `doc` (문서) + `한` (韓, 한국) = **dochan** — "독한 파서"라는 더블 미닝
 - HWP 5.0 바이너리 + HWPX(OWPML) XML + Office OOXML/legacy binary + PDF(텍스트·표·읽기 순서) 네이티브 지원
-- 실물 문서로 검증하고, 검증 문서를 계속 늘린다(2026-10-04 기준): 공개 HWP·HWPX 7,076개, 정책브리핑 보도자료 HWP·HWPX·PDF 삼중 짝 1,057건(규칙 조정용 375·보류 검증용 682),
+- 실물 문서로 검증하고, 검증 문서를 계속 늘린다(2027-01-01 기준): 공개 HWP·HWPX 7,076개, 정책브리핑 보도자료 PDF 1,359건(규칙 조정용 375·보류 검증용 984, 이 중 1,315건은 같은 문서의 HWPX 나 HWP 와 짝),
   Apache POI·LibreOffice 의 Office 실물 4천여 개, pdf.js PDF 983개, 내부 HWP·HWPX·PDF 80쌍. 정답지는 같은 문서의 다른 형식, 한컴오피스·PowerPoint 실측, 공개 테스트 기대값,
   제품 코드와 분리된 독립 해독기, PDF 렌더 판독 라벨이다 — [검증 코퍼스와 정답지](docs/VALIDATION.md), 칸별 기록은 [`docs/benchmarks/`](docs/benchmarks/)
 - 공개 OOXML fixture 50개의 고정 SHA-256 corpus와 형식별 회귀 테스트(5,000개 이상)로 지속 검증
@@ -82,6 +82,9 @@ dochan 은 저장소 소스를 `DOCHAN_BUILD_ACCEL=1` 로 빌드한 상태(PDF �
 2026-12-02(1.22.0)에는 가속 휠에 대형 XLS 시트(BIFF 64 KiB 이상)의 셀 레코드를 읽는 Rust 확장 `_xls_sheet_rust`(pyo3)가 들어갔다 — 공개 XLS 721개 5회 교대 측정에서 전체 파싱 −17.87%, 대형 27개 −22.27%(출력·진단 721/721 일치, `DOCHAN_XLS_RUST=0` 이나 `DOCHAN_DISABLE_ACCEL=1` 이면 파이썬 파서로 폴백).
 같은 릴리스의 `Document._find_recursive`·`find_all` import 지연 캐시는 표 셀·캡션·머리글/각주마다 일어나던 재귀 호출의 import 비용을 없애 press-pairs HWP 120개를 12회 교대로 재면 변환이 −6.5%(12/12 회 모두 감소, 출력 해시 동일)다.
 기록은 [XLS Rust](docs/benchmarks/2026-11-29-xls-rust.md)·[게시된 휠 측정](docs/benchmarks/2026-12-02-xls-rust-pypi-1.22.0.md)·[import 캐시](docs/benchmarks/2026-12-02-document-find-cache-pypi-1.22.0.md)에 있다.
+
+2026-12-31(1.24.1)에는 9개 형식의 Python 반복 비용을 줄였다. 공개 문서 15,198개를 최적화 직전 코드와 비교하면 CPU 가 실행한 명령어 수가 DOCX 39.8%, HWPX 23.8%, PPTX 21.4%, PPT 14.4%, XLSX 12.9%, XLS 10.5%, HWP 9.7%, DOC 8.1%, PDF 1.6% 적다(가속 켬, Python 3.9, Markdown·JSON·진단 해시 동일).
+명령어 수는 실행 시간이 아니므로 이 비율만큼 빨라졌다는 뜻은 아니다. 실행 시간은 재지 않았고, 위 비교표도 1.24.1 이전에 잰 값 그대로다([기록](docs/benchmarks/2026-12-29-python-hot-paths.md)).
 
 PDF 는 아직 약점이다. PyMuPDF 는 C 엔진이고(AGPL 이라 가져다 쓸 수 없다) `get_text()` 는 글자만 뽑는 반면, dochan 은 표·제목·링크·각주까지 복원하고 Markdown 을 만든다.
 글꼴·좌표까지 뽑는 `get_text("dict")` 나 표 복원 `find_tables()` 와 비교하면 순위가 바뀐다. **`pip install dochan` 의 순수 Python 휠은 가속이 없어** PDF 가 PyMuPDF 보다

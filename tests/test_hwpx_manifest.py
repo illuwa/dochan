@@ -4,7 +4,10 @@
 대문자 확장자)와 상한을 넘는 섹션 수가 없다(docs/benchmarks/2026-12-26-hwpx-manifest-section-limit.md).
 """
 import io
+import struct
+import tracemalloc
 import zipfile
+import zlib
 
 import pytest
 
@@ -43,18 +46,18 @@ def _manifest(*items):
             '</opf:package>' % "".join(rows))
 
 
-def _package(parts):
+def _package(parts, compression=zipfile.ZIP_STORED):
     """이름 → 내용 사전으로 HWPX 바이트를 만든다. mimetype 은 맨 앞에 넣는다."""
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
         archive.writestr("mimetype", "application/hwp+zip")
         for name, data in parts.items():
             archive.writestr(name, data)
     return buffer.getvalue()
 
 
-def _parse(parts):
-    return HWPXParser().parse(io.BytesIO(_package(parts)))
+def _parse(parts, compression=zipfile.ZIP_STORED):
+    return HWPXParser().parse(io.BytesIO(_package(parts, compression)))
 
 
 def _texts(document):
@@ -454,15 +457,19 @@ def test_name_scan_finds_the_root_after_a_long_prolog(prefix):
     assert _texts(_parse(parts)) == ["S1"]
 
 
-# 이름 탐색 후보의 진단 기준: 본문일 수 있는데 못 읽었으면 ERR, 온전하지만 XML 로 읽을 수 없고 sec 태그도 없으면 WARN,
-# 온전하고 루트가 sec 이 아니면 진단 없이 뺀다. 온전한지는 끝까지 읽어 CRC 로 확인한다.
-_APPLE_DOUBLE = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        "
-_JUNK = {
-    "apple-double": _APPLE_DOUBLE, "empty": b"", "text": b"not xml", "broken": b"<broken",
-    "doctype": b"<!DOCTYPE info><info/>",
+# 이름 탐색 후보의 진단 기준: 본문이 아니라는 증거가 있을 때만 뺀다. 다른 루트면 진단 없이, 0바이트나 Mac 부산물이면
+# WARN 하나로 뺀다. 그 밖에 읽지 못한 후보는 본문이었을 수 있으므로 ERR 다.
+_NOT_BODY = {"apple-double": b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ", "empty": b""}
+_BODY = _section("S1").encode()
+_UNKNOWN = {
+    "text": b"not xml", "broken": b"<broken", "doctype": b"<!DOCTYPE info><info/>",
     "euc-kr": '<?xml version="1.0" encoding="euc-kr"?><info>\ud55c</info>'.encode("euc-kr"),
-    "space-before-declaration": b' <?xml version="1.0"?><info/>',
-    "long-comment": b"<!--" + b"a" * 70000 + b"--><",
+    "unfinished-comment": b"<!--" + b"a" * 70000,
+    # CRC 를 계산하기 전에 깨진 본문. ZIP 으로는 온전해 보이고 sec 태그도 남아 있지 않다.
+    "bad-byte-in-root": _BODY.replace(b"<hs:sec ", b"<hs:s\xffc ", 1),
+    "control-in-root": _BODY.replace(b"<hs:sec ", b"<hs:s\x01ec ", 1),
+    "lost-start": _BODY[40:], "nul-filled": b"\0" * len(_BODY), "nul-start": b"\0" * 200 + _BODY[200:],
+    "ebcdic": ('<?xml version="1.0" encoding="cp037"?>' + _section("S1")).encode("cp037"),
 }
 _HEAD = '<hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" secCnt="1"/>'
 
@@ -475,9 +482,9 @@ def _levels(document):
     return [error.split(":")[0] for error in document.errors]
 
 
-@pytest.mark.parametrize("junk", list(_JUNK.values()), ids=list(_JUNK))
+@pytest.mark.parametrize("junk", list(_NOT_BODY.values()), ids=list(_NOT_BODY))
 @pytest.mark.parametrize("name", ["__MACOSX/Contents/._section0.xml", "Custom/section_tmp.xml"])
-def test_intact_unreadable_candidate_is_a_warning(name, junk):
+def test_candidate_proven_not_to_be_a_body_is_a_warning(name, junk):
     document = _parse({"Contents/section0.xml": _section("S0"), name: junk})
 
     assert _texts(document) == ["S0"]
@@ -485,8 +492,8 @@ def test_intact_unreadable_candidate_is_a_warning(name, junk):
     assert name in document.errors[0]
 
 
-@pytest.mark.parametrize("junk", list(_JUNK.values()), ids=list(_JUNK))
-def test_intact_unreadable_candidate_keeps_the_partial_manifest_order(junk):
+@pytest.mark.parametrize("junk", list(_NOT_BODY.values()), ids=list(_NOT_BODY))
+def test_candidate_proven_not_to_be_a_body_keeps_the_partial_manifest_order(junk):
     parts = {"Contents/content.hpf": _manifest("./section1.xml", "./section0.xml", "section9.xml"),
              "Custom/section_tmp.xml": junk}
     parts.update(_numbered(2))
@@ -497,8 +504,8 @@ def test_intact_unreadable_candidate_keeps_the_partial_manifest_order(junk):
     assert _levels(document) == ["WARN", "WARN"]
 
 
-@pytest.mark.parametrize("junk", list(_JUNK.values()), ids=list(_JUNK))
-def test_salvage_is_not_blocked_by_an_intact_unreadable_candidate(junk):
+@pytest.mark.parametrize("junk", list(_NOT_BODY.values()), ids=list(_NOT_BODY))
+def test_salvage_is_not_blocked_by_a_candidate_proven_not_to_be_a_body(junk):
     data = _package({"Contents/header.xml": _HEAD, "Contents/section0.xml": _section("S0"),
                      "Custom/section_tmp.xml": junk})
 
@@ -506,6 +513,28 @@ def test_salvage_is_not_blocked_by_an_intact_unreadable_candidate(junk):
 
     assert _texts(document) == ["S0"]
     assert _levels(document) == ["WARN", "WARN"]
+
+
+@pytest.mark.parametrize("data", list(_UNKNOWN.values()), ids=list(_UNKNOWN))
+def test_unidentified_candidate_is_an_error(data):
+    document = _parse({"Contents/section0.xml": _section("S0"), "Body/section_1.xml": data})
+
+    assert _texts(document) == ["S0"]
+    assert len(document.errors) == 1 and document.errors[0].startswith("ERR: 섹션 Body/section_1.xml")
+
+
+@pytest.mark.parametrize("name", list(_UNKNOWN))
+def test_salvage_reports_an_unidentified_candidate(name):
+    package = _package({"Contents/header.xml": _HEAD, "Contents/section0.xml": _section("S0"),
+                        "Body/section_1.xml": _UNKNOWN[name]})
+
+    document = HWPXParser().parse(io.BytesIO(_without_directory(package)))
+
+    if name == "euc-kr":  # 복구 검사는 EUC-KR 을 읽어 통과시키고, 본문 파싱이 오류를 남긴다.
+        assert document.errors[-1].startswith("ERR: 섹션 Body/section_1.xml")
+    else:
+        assert document.sections == []
+        assert any(error.startswith("ERR: 손상된 ZIP 문서") for error in document.errors)
 
 
 def test_unreadable_candidates_share_one_warning():
@@ -620,6 +649,72 @@ def _scan_opens(parts, compression=zipfile.ZIP_DEFLATED):
         parser._read_content_hpf(archive)
     parser._body_tail.close()
     return opened, parser._section_files
+
+
+def _forged_size(name, head, count=1, expanded=64 << 20):
+    """해제 크기와 CRC 를 head 만 있는 것처럼 속인 DEFLATE 파일을 넣는다."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    packed = packer.compress(head + b" " * expanded) + packer.flush()
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr("mimetype", "application/hwp+zip")
+        archive.writestr("Contents/section0.xml", _section("S0"))
+        for index in range(count):
+            archive.writestr(name % index, packed)
+            info = archive.filelist[-1]
+            info.compress_type, info.file_size, info.CRC = zipfile.ZIP_DEFLATED, len(head), zlib.crc32(head)
+    data = bytearray(output.getvalue())
+    for info in archive.filelist[2:]:
+        struct.pack_into("<H", data, info.header_offset + 8, zipfile.ZIP_DEFLATED)
+        struct.pack_into("<III", data, info.header_offset + 14, info.CRC, len(packed), len(head))
+    return io.BytesIO(bytes(data))
+
+
+@pytest.mark.parametrize("name", ["Custom/section-%d.xml", "Contents/section1%d.xml"], ids=["candidate", "standard"])
+@pytest.mark.parametrize("head", [b"<info/>", _section("S1").encode()], ids=["non-section", "section"])
+def test_part_is_inflated_only_up_to_its_declared_size(name, head):
+    package = _forged_size(name, head)
+    tracemalloc.start()
+    try:
+        document = HWPXParser().parse(package)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 16 << 20
+    assert document.errors == []
+    texts = [section.elements[0].text for section in document.sections if section.elements]
+    assert sorted(texts) == (["S0"] if head == b"<info/>" else ["S0", "S1"])
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bzip2", "lzma"])
+def test_unbounded_codecs_are_read_in_pieces(method):
+    body = _section("S1" + "".join(chr(0xAC00 + i * 7919 % 11172) for i in range(20000)))
+    document = _parse({"Contents/section0.xml": _section("S0"), "Body/section_1.xml": body}, compression=method)
+
+    assert document.errors == []
+    assert sorted(len(text) for text in _texts(document)) == [2, 20002]
+
+
+def test_damage_after_the_declared_bytes_does_not_lose_the_body():
+    # 끝 표시가 깨져도 선언 크기까지의 내용과 CRC 는 맞는다.
+    body = _section("S1").encode()
+    document = HWPXParser().parse(_forged_size("Body/section_%d.xml", body, expanded=1))
+
+    assert document.errors == []
+    assert sorted(_texts(document)) == ["S0", "S1"]
+
+
+def test_part_declared_empty_over_real_data_is_an_error():
+    package = bytearray(_package({"Contents/section0.xml": _section("S0"), "Body/section_1.xml": _section("S1")}))
+    with zipfile.ZipFile(io.BytesIO(bytes(package))) as archive:
+        info, start = archive.getinfo("Body/section_1.xml"), archive.start_dir
+    struct.pack_into("<I", package, info.header_offset + 22, 0)
+    struct.pack_into("<I", package, package.index(b"Body/section_1.xml", start) - 46 + 24, 0)
+    document = HWPXParser().parse(io.BytesIO(bytes(package)))
+
+    assert _texts(document) == ["S0"]
+    assert document.errors == ["ERR: 섹션 Body/section_1.xml 파싱 실패: Bad CRC-32 for file 'Body/section_1.xml'"]
 
 
 def test_name_scan_does_not_open_a_candidate_over_the_limits(monkeypatch):

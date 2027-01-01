@@ -76,23 +76,15 @@ def read_document(request):
 
 @pytest.fixture
 def bin_accesses(monkeypatch):
-    accesses = {"read": [], "open": []}
-    original_read = zipfile.ZipFile.read
+    accesses = []  # ZipFile.read 도 open 을 거친다.
     original_open = zipfile.ZipFile.open
-
-    def track_read(archive, name, *args, **kwargs):
-        filename = name.filename if isinstance(name, zipfile.ZipInfo) else name
-        if filename.startswith("BinData/"):
-            accesses["read"].append(filename)
-        return original_read(archive, name, *args, **kwargs)
 
     def track_open(archive, name, *args, **kwargs):
         filename = name.filename if isinstance(name, zipfile.ZipInfo) else name
         if filename.startswith("BinData/"):
-            accesses["open"].append(filename)
+            accesses.append(filename)
         return original_open(archive, name, *args, **kwargs)
 
-    monkeypatch.setattr(zipfile.ZipFile, "read", track_read)
     monkeypatch.setattr(zipfile.ZipFile, "open", track_open)
     return accesses
 
@@ -111,7 +103,7 @@ def test_default_and_explicit_true_load_assets(hwpx_path, read_document, bin_acc
         _ASSETS["BinData/photo.png"], b"",
     ]
     # A shared image is read once; unreferenced BinData is never loaded.
-    assert bin_accesses == {"read": list(_ASSETS), "open": list(_ASSETS)}
+    assert bin_accesses == list(_ASSETS)
 
 
 def test_false_preserves_document_and_never_reads_bindata(hwpx_path, read_document, bin_accesses):
@@ -119,12 +111,11 @@ def test_false_preserves_document_and_never_reads_bindata(hwpx_path, read_docume
     assert expected.errors == []
     for image in expected.find_all("image"):
         image.image_data = b""
-    for accesses in bin_accesses.values():
-        accesses.clear()
+    bin_accesses.clear()
 
     document = read_document(hwpx_path, include_assets=False)
 
-    assert bin_accesses == {"read": [], "open": []}
+    assert bin_accesses == []
     assert document == expected
     images = document.find_all("image")
     assert [image.caption_text for image in images] == [
@@ -181,7 +172,7 @@ def test_ocr_without_assets_is_rejected_before_parsing(hwpx_path, monkeypatch, b
 
     with pytest.raises(ValueError, match=r"ocr=True.*include_assets=False"):
         Dochan(hwpx_path, True, include_assets=False)
-    assert bin_accesses == {"read": [], "open": []}
+    assert bin_accesses == []
 
 
 def test_existing_conversion_options_can_be_forwarded(hwpx_path):

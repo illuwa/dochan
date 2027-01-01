@@ -108,7 +108,7 @@ _safe_xml_parser = etree.XMLParser(resolve_entities=False, no_network=True)
 # 시퀀스의 후행 바이트는 절대 0x80 미만일 수 없다) 디코딩 전에 바이트 단위로
 # 제거해도 안전하다.
 _INVALID_XML_CHAR_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_SEC_TAG_RE = re.compile(rb"<(?:[^\s<>/:]+:)?sec[\s/>]")
+_APPLE_DOUBLE = b"\x00\x05\x16\x07"  # macOS 가 압축할 때 끼워 넣는 ._ 파일의 머리
 
 
 def _parse_xml_tolerant(data: bytes, *, sanitize=True):
@@ -178,7 +178,7 @@ class HWPXParser:
         self._bin_path_by_stem = {}   # 파일명(확장자 제외) → zip 내 전체 경로 (폴백)
         self._section_files = []
         self._unproven_sections = set()  # 이름 탐색으로 골랐지만 본문인지 아직 확인하지 못한 섹션
-        self._unreadable_candidates = []  # 온전하지만 XML 로 읽을 수 없고 본문도 아닌 후보
+        self._skipped_candidates = []  # 0바이트이거나 macOS 가 만든 부속 파일이라 뺀 후보
         self._char_shapes = []        # 본문 서식 조회용 (dict 목록)
         self._char_shapes_by_id = {}  # charPr id → 본문 서식 (XML 등장 순서와 무관)
         self._para_prs = {}           # paraPr id → {'heading_type', 'heading_level'}
@@ -336,10 +336,10 @@ class HWPXParser:
                             raise
                         self.errors.append(f"ERR: 섹션 {sf} 파싱 실패: {e}")
 
-                if self._unreadable_candidates:
+                if self._skipped_candidates:
                     self.errors.append(
-                        f"WARN: XML 로 읽을 수 없고 본문이 아닌 section 이름의 파일 "
-                        f"{len(self._unreadable_candidates)}개를 건너뜀(첫 파일 {self._unreadable_candidates[0]})")
+                        f"WARN: 비어 있거나 macOS 부속 파일인 section 이름의 파일 "
+                        f"{len(self._skipped_candidates)}개를 건너뜀(첫 파일 {self._skipped_candidates[0]})")
                 if not self._section_files:
                     self.errors.append("ERR: HWPX section parts not found")
 
@@ -394,7 +394,12 @@ class HWPXParser:
             raise HWPXCryptoError('ERR: 암호화된 HWPX 문서 — AES 작업량 상한 초과')
         if _compression_ratio_exceeded(info.file_size, info.compress_size):
             raise ValueError(f"{name} compression ratio exceeds limit")
-        data = zf.read(name)
+        # zf.read() 는 압축을 전부 푼 뒤 선언 크기로 잘라, 크기를 속인 파트가 위 상한을 피한다. 크기를 주고 읽으면 선언
+        # 크기에서 멈춘다. bzip2·LZMA 는 출력 상한을 줄 수 없어 입력을 나눠 읽는다. 0바이트도 읽어야 CRC 를 확인한다.
+        bounded = info.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+        step = max(info.file_size, 1) if bounded else 4096
+        with zf.open(info) as stream:
+            data = b''.join(iter(lambda: stream.read(step), b''))
         if encrypted:
             plain = decrypt_part(data, self._encrypted_parts[name], self._password,
                                  max_size, self._crypto_budget, self._crypto_keys,
@@ -607,10 +612,10 @@ class HWPXParser:
         root = etree.root_name(data)
         if root is not None:
             return root == 'sec'
-        # 루트가 sec 이면 그 태그가 글자 그대로 들어 있다. 있으면 본문으로 읽어 오류를 남긴다. NUL 을 빼면 UTF-16 도 같다.
-        if _SEC_TAG_RE.search(data.replace(b'\0', b'')):
+        # 압축하기 전에 깨진 본문은 CRC 가 맞고 sec 태그도 없을 수 있다. 본문이 아니라는 증거가 없으면 읽어서 오류를 남긴다.
+        if data and not data.startswith(_APPLE_DOUBLE):
             return True
-        self._unreadable_candidates.append(name)
+        self._skipped_candidates.append(name)
         return False
 
     def _scan_sections(self, zf, known=()):
